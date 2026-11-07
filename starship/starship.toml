@@ -3,7 +3,7 @@ right_format = ''
 continuation_prompt = '[∙]() '
 scan_timeout = 30
 command_timeout = 500
-add_newline = true
+add_newline = false
 
 [character]
 format = '$symbol '
