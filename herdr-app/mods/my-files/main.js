@@ -1,0 +1,474 @@
+// A lazy file browser for the focused pane's folder, with a read-only file viewer.
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, Editor, EditorState, Input, InputState } from "gpui-base";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, shared, nextCommand, notify } from "herdr";
+
+function location() {
+  const space = spaces().find(s => s.active), f = focused();
+  const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
+  const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
+  return { cwd: pane?.cwd || f?.cwd || space?.folder, on, space: space?.id };
+}
+const key = () => JSON.stringify(location());
+const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html",
+  sh: "bash", bash: "bash", zsh: "bash", ksh: "bash", ash: "bash", env: "bash", bashrc: "bash", zshrc: "bash", profile: "bash", bash_profile: "bash", zprofile: "bash", envrc: "bash",
+  md: "markdown", markdown: "markdown", mdx: "markdown", mkd: "markdown",
+  mk: "make", mak: "make", make: "make",
+  yml: "yaml", yaml: "yaml",
+  // No Dockerfile grammar is built in; bash colors its instructions, strings, comments and RUN commands well.
+  dockerfile: "bash", containerfile: "bash" };
+// Language from the extension, else a shell shebang (extensionless scripts).
+function language(path, text) {
+  const name = path.split("/").pop(), ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+  // Makefile, makefile, GNUmakefile, Makefile.am / .in / .local ...
+  if (/^(gnu)?makefile(\.|$)/i.test(name)) return "make";
+  // Dockerfile, Dockerfile.dev, Containerfile ...
+  if (/^(docker|container)file(\.|$)/i.test(name)) return "bash";
+  if (LANG[ext]) return LANG[ext];
+  if (/^#!.*\b(ba|z|k|da)?sh\b/.test(text)) return "bash";
+  return ext || "txt";
+}
+const PER_FOLDER = 500, TOTAL = 5000;
+// The tree scrolls itself (a native scroll area can only reveal a child, not move by exact px).
+const ROW = 28, PAD = 6;
+// The preview's text inset from the editor's left edge (no gutter), in script px.
+const EDIT_PAD_X = 8;
+// Code preview palette, matching the screenshots pixel for pixel.
+const SYN = { fg: "#d2d4d9", rose: "#dc8c95", gold: "#d8be87", sage: "#a6bd91", lavender: "#b5a2ce",
+  teal: "#8cbdc3", mint: "#b9d4cf", comment: "#6c6f77", punct: "#818793" };
+
+async function directory(path, on) {
+  const windowsDirectory = async () => {
+    // Windows PowerShell otherwise uses the console code page; exec decodes UTF-8.
+    // Links keep directory attributes even when dangling; check their target.
+    // Other reparse points (OneDrive's folders) have no LinkType and are folders.
+    // PowerShell reads curly single quotes as quotes too, so they're doubled like '.
+    const r = await exec("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First 501 | ForEach-Object { @{ name=$_.Name; dir=($_.PSIsContainer -and (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $_.LinkType -or ($_.Target -and [IO.Directory]::Exists(([IO.Path]::Combine([IO.Path]::GetDirectoryName($_.FullName), $_.Target[0])))))) } }) | ConvertTo-Json -Compress } '" + path.replace(/['‘’‚‛]/g, "$&$&") + "'"], { on });
+    if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
+    const result = JSON.parse(r.stdout || "[]");
+    return Array.isArray(result) ? result : [result];
+  };
+  if (!on && window()?.platform === "windows") return windowsDirectory();
+  const script = 'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && continue; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
+  let r;
+  try { r = await exec("sh", ["-c", script, "files", path], { on }); }
+  catch (e) {
+    if (on && String(e).includes("cannot start sh: program not found")) return windowsDirectory();
+    throw e;
+  }
+  if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
+  const fields = r.stdout.split("\0"), out = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) out.push({ name: fields[i + 1], dir: fields[i] === "d" });
+  return out;
+}
+
+export default class Files extends View {
+  init(_props, cx) {
+    this.saved = new Map();
+    // The shown file's path as selectable text: a read-only field (edits are undone).
+    this.pathInput = InputState.new();
+    this.pathInput.on("change", () => { if (this.pathInput.value() !== (this.file ?? "")) this.pathInput.set_value(this.file ?? ""); });
+    this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
+    // Keyboard: the tree takes focus like a pane (pane.go, a click, or opening the panel).
+    this.handle = cx.focus_handle();
+    this.top = 0; this.viewH = 0; this.drag = null; // the tree's own scroll offset and viewport, in script px
+    this.ftop = 0; this.fviewH = 0; this.flines = 0; this.editorFocused = false; // the same for the file preview
+    this.fleft = 0; this.fviewW = 0; this.fcols = 0; // and sideways
+    this.selected = null; this.visible = [];
+    this.focusSeen = shared("my-files.focus");
+    cx.spawn(async cx => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "focus") this.takeFocus(cx);
+        else if (c === "copy-path") this.copyPath(cx);
+      }
+    });
+    this.refresh(cx);
+    cx.timer.every(10000, cx => this.refresh(cx));
+  }
+
+  takeFocus(cx) {
+    this.handle.focus();
+    if (!this.file && !this.visible.some(r => r.path === this.selected)) this.selected = this.visible[0]?.path ?? null;
+    cx.notify();
+  }
+
+  select(index, cx) {
+    if (!this.visible.length) return;
+    index = Math.max(0, Math.min(this.visible.length - 1, index));
+    this.selected = this.visible[index].path;
+    this.reveal(index);
+    cx.notify();
+  }
+
+  maxTop() { return Math.max(0, this.visible.length * ROW + 2 * PAD - this.viewH); }
+  setTop(top) {
+    const next = Math.max(0, Math.min(this.maxTop(), top));
+    if (next === this.top) return false;
+    this.top = next;
+    return true;
+  }
+
+  // Scroll just enough to show row `index` (like arrow keys in any list).
+  reveal(index) {
+    const rowTop = PAD + index * ROW;
+    if (rowTop < this.top) this.setTop(index === 0 ? 0 : rowTop);
+    else if (rowTop + ROW > this.top + this.viewH) this.setTop(rowTop + ROW - this.viewH + (index === this.visible.length - 1 ? PAD : 0));
+  }
+
+  // The preview's line pitch, measured: font px × 1.6, rounded to whole screen pixels.
+  lineH() {
+    const z = settings().zoom || 1;
+    return Math.round((settings().font_size || 13) * z * 1.6) / z;
+  }
+  // JetBrains Mono and most code fonts advance 0.6 em per character.
+  charW() { return (settings().font_size || 13) * 0.6; }
+  // The editor is drawn big enough for every line and column and we clip and move it
+  // ourselves, so it never scrolls on its own (it has no API to scroll by an exact amount).
+  editorH() { return (this.flines + 1) * this.lineH() + 16; }
+  editorW() { return (this.fcols + 2) * this.charW() + 2 * EDIT_PAD_X; }
+  fileMaxTop() { return Math.max(0, this.editorH() - this.fviewH); }
+  fileMaxLeft() { return Math.max(0, this.editorW() - this.fviewW); }
+  setFileTop(top) {
+    const next = Math.max(0, Math.min(this.fileMaxTop(), top));
+    if (next === this.ftop) return false;
+    this.ftop = next;
+    return true;
+  }
+  setFileLeft(left) {
+    const next = Math.max(0, Math.min(this.fileMaxLeft(), left));
+    if (next === this.fleft) return false;
+    this.fleft = next;
+    return true;
+  }
+
+  // Exactly one tree row (28px) or one preview line per step; sideways steps are the
+  // same distance as a line so both directions feel alike;
+  // false at the start or end.
+  scrollRows(by, cx, axis = "y") {
+    const moved = axis === "x" ? Boolean(this.file && this.code) && this.setFileLeft(this.fleft + by * this.lineH())
+      : this.file ? Boolean(this.code) && this.setFileTop(this.ftop + by * this.lineH()) : this.setTop(this.top + by * ROW);
+    if (moved) cx.notify();
+    return moved;
+  }
+
+  // Our own key repeat: one step at once, then steadily after 250ms while held,
+  // instead of waiting for the system's repeat delay.
+  startScroll(by, cx, axis = "y") {
+    this.stopScroll();
+    this.scrollRows(by, cx, axis);
+    const started = Date.now(), file = this.file;
+    this.repeat = cx.timer.every(33, cx => {
+      if (!(this.handle.is_focused() || this.editorFocused) || this.file !== file) return this.stopScroll();
+      if (Date.now() - started < 250) return;
+      if (!this.scrollRows(by, cx, axis)) this.stopScroll();
+    });
+  }
+
+  stopScroll() { this.repeat?.cancel(); this.repeat = null; }
+
+  onKeyUp(e) {
+    if (this.repeat && ["up", "down", "control"].includes(e.key)) this.stopScroll();
+  }
+
+  copyPath(cx) {
+    const rel = this.file ?? this.selected;
+    if (!this.root) return;
+    const full = rel ? `${this.root}/${rel}` : this.root;
+    cx.write_to_clipboard(full);
+    notify({ title: "Copied path", body: full, timeout: 2000 });
+  }
+
+  onKey(e, cx) {
+    // The panel itself, or the preview's text after a click in it (not the path field).
+    if (!this.handle.is_focused() && !this.editorFocused) return;
+    const m = e.modifiers, plain = !m.control && !m.alt && !m.platform && !m.shift;
+    if (m.control && m.shift && !m.alt && e.key.toLowerCase() === "c") { this.copyPath(cx); cx.stop_propagation(); return; }
+    // ctrl-up/down scroll the tree one row, or the preview one line, without moving the selection.
+    if (m.control && !m.shift && !m.alt && !m.platform && (e.key === "up" || e.key === "down")) {
+      if (!e.is_held || !this.repeat) this.startScroll(e.key === "up" ? -1 : 1, cx); // system repeats: ours runs already
+      cx.stop_propagation(); return;
+    }
+    // Escape in the preview's text (cursor in it): give the keyboard back to the tree.
+    if (plain && e.key === "escape" && this.editorFocused && !this.handle.is_focused()) {
+      this.code?.blur(); this.editorFocused = false; this.stopScroll();
+      this.show(null); this.handle.focus(); cx.notify(); cx.stop_propagation(); return;
+    }
+    if (!plain || !this.handle.is_focused()) return;
+    if (this.file) {
+      if (e.key === "escape" || e.key === "backspace") { this.show(null); cx.notify(); cx.stop_propagation(); }
+      return;
+    }
+    const index = this.visible.findIndex(r => r.path === this.selected), row = this.visible[index];
+    switch (e.key) {
+      case "down": this.select(index < 0 ? 0 : index + 1, cx); break;
+      case "up": this.select(index < 0 ? 0 : index - 1, cx); break;
+      case "home": this.select(0, cx); break;
+      case "end": this.select(this.visible.length - 1, cx); break;
+      case "pagedown": this.select(index + 15, cx); break;
+      case "pageup": this.select(index - 15, cx); break;
+      case "enter": case "space":
+        if (!row) return;
+        if (row.dir) this.toggle(row.path, cx); else this.show(row.path, cx);
+        break;
+      case "right":
+        if (row?.dir && !this.folders.has(row.path)) this.toggle(row.path, cx);
+        else if (row?.dir) this.select(index + 1, cx);
+        break;
+      case "left":
+        if (row?.dir && this.folders.has(row.path)) this.toggle(row.path, cx);
+        else if (row?.path.includes("/")) this.select(this.visible.findIndex(r => r.path === row.path.slice(0, row.path.lastIndexOf("/"))), cx);
+        break;
+      default: return;
+    }
+    cx.stop_propagation();
+  }
+
+  watch(root, cx) {
+    if (this.on || this.watched === root) return;
+    this.watched = root;
+    const context = this.context;
+    cx.spawn(async cx => {
+      try { while (this.context === context) { await watchFolder(root); if (this.current(context)) this.refresh(cx); } }
+      catch { if (this.context === context) this.watched = null; }
+    });
+  }
+
+  current(context) {
+    return this.context === context && key() === context.key;
+  }
+
+  async loadFolder(path, context) {
+    const { on, cwd: root } = context;
+    const entries = await directory(path ? `${root}/${path}` : root, on);
+    if (!this.current(context) || (path && !this.folders.has(path))) return;
+    const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
+    this.entries.set(path, entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
+    if (entries.length > PER_FOLDER || used + entries.length > TOTAL) this.limited = true;
+  }
+
+  refresh(cx) {
+    const { cwd, on } = location(), next = key();
+    if (next !== this.context?.key) {
+      if (this.context) this.saved.set(this.context.key, { folders: this.folders, file: this.file, selected: this.selected, top: this.top });
+      const saved = this.saved.get(next);
+      this.context = { key: next, cwd, on }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
+      this.pending = new Set(); this.marks = {}; this.show(null); this.watched = null; this.error = null; this.limited = false;
+      this.selected = saved?.selected ?? null; this.top = saved?.top ?? 0;
+      this.loading = false;
+      if (saved?.file) this.show(saved.file, cx);
+    }
+    if (!cwd || this.loading) return;
+    const context = this.context;
+    this.loading = true;
+    this.limited = false;
+    cx.spawn(async cx => {
+      try {
+        for (const path of ["", ...this.folders]) {
+          if (!this.current(context)) return;
+          await this.loadFolder(path, context);
+        }
+        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
+        const marks = {};
+        if (top?.code === 0) {
+          // Writes nothing under .git (index lock, fsmonitor cookie): the folder watch would refresh again.
+          const status = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd, on }).catch(() => null);
+          if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) {
+            const xy = entry.slice(0, 2);
+            marks[`${top.stdout.trim()}/${entry.slice(3)}`] = xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
+          }
+        }
+        if (!this.current(context)) return;
+        this.marks = marks; this.error = null; this.watch(cwd, cx);
+      } catch (e) { if (this.current(context)) this.error = String(e); }
+      finally { if (this.context === context) this.loading = false; cx.notify(); }
+    });
+  }
+
+  toggle(path, cx) {
+    if (this.folders.has(path)) {
+      for (const folder of [...this.folders]) if (folder === path || folder.startsWith(path + "/")) {
+        this.folders.delete(folder);
+        this.entries.delete(folder);
+      }
+    } else {
+      this.folders.add(path);
+      if (!this.entries.has(path) && !this.pending.has(path)) {
+        const context = this.context;
+        this.pending.add(path);
+        cx.spawn(async cx => {
+          try { await this.loadFolder(path, context); }
+          catch (e) { if (this.current(context)) this.error = String(e); }
+          finally { if (this.context === context) this.pending.delete(path); cx.notify(); }
+        });
+      }
+    }
+    cx.notify();
+  }
+
+  show(path, cx) {
+    this.stopScroll();
+    this.code?.release(); this.code = null; this.file = path; this.fileError = null; this.ftop = 0; this.fleft = 0; this.editorFocused = false;
+    if (!path || !cx) return;
+    const context = this.context, root = this.root, on = this.on;
+    cx.spawn(async cx => {
+      try {
+        const text = await readTextFile(`${root}/${path}`, { on });
+        if (this.file !== path || !this.current(context)) return;
+        if (text === null) { this.fileError = "This file is no longer available"; return; }
+        if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
+        const t = theme();
+        const truncated = text.length > 400000;
+        const lang = language(path, text);
+        const docker = /^(docker|container)file(\.|$)/i.test(path.split("/").pop());
+        // Line numbers are drawn by us (they stay put while the text scrolls sideways); no folding,
+        // so every line keeps its row and the scroll math stays exact.
+        this.code = EditorState.new({ language: lang, readonly: true, tab_size: 4, hard_tabs: true, line_numbers: false, folding: false,
+          value: truncated ? text.slice(0, 400000) + "\n… (file truncated)" : text,
+          // Exact colors sampled from the editor screenshots in ~/Pictures/Screenshots.
+          // Built-in grammars (probed): Go gives params/fields/method calls "variable" and type names
+          // no capture (they stay foreground); Make gives var names "variable", values/prereqs "string",
+          // targets and $(shell ...) "function", ifeq/else/export/$ "keyword"; Dockerfile (bash grammar)
+          // gives FROM/RUN/... and --flags "variable".
+          syntax: { keyword: SYN.rose, operator: SYN.rose, string: SYN.gold, "string.escape": SYN.mint, comment: SYN.comment,
+            type: SYN.teal, number: SYN.lavender, constant: SYN.lavender, boolean: SYN.lavender, function: SYN.sage, variable: SYN.fg,
+            // Markdown only exposes its markers (# ** - ` [ ]) as punctuation: make them stand out there.
+            punctuation: lang === "markdown" ? t.accent : SYN.punct,
+            ...(lang === "make" ? { variable: SYN.lavender, function: SYN.fg, keyword: SYN.fg }
+              : docker ? { variable: SYN.rose } : {}) } });
+        // Tabs display 4 columns wide.
+        this.code.set_tab_size(4, true);
+        // One row per line, so the drawn height (and each scroll step) is exact.
+        this.code.set_soft_wrap(false);
+        const lines = this.code.value().split("\n");
+        this.flines = lines.length;
+        // Widest line in columns, tabs to the next multiple of 4.
+        this.fcols = lines.reduce((w, line) => {
+          let c = 0;
+          for (const ch of line) c = ch === "\t" ? c + 4 - (c % 4) : c + 1;
+          return Math.max(w, c);
+        }, 0);
+        this.code.on("focus", () => { this.editorFocused = true; });
+        this.code.on("blur", () => { this.editorFocused = false; this.stopScroll(); });
+      } catch { if (this.file === path && this.current(context)) this.fileError = "Cannot preview this file (binary, too large, or unreadable)"; }
+      finally { cx.notify(); }
+    });
+  }
+
+  rows(prefix, depth, out, t) {
+    if (out.length >= TOTAL || depth > 40) return out;
+    for (const entry of this.entries.get(prefix) ?? []) {
+      if (out.length >= TOTAL) break;
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = this.folders.has(path), mark = this.marks[`${this.root}/${path}`];
+      this.visible.push({ path, dir: entry.dir });
+      const selected = path === this.selected;
+      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
+        .when(selected, el => el.bg(t.selected)).hover(s => s.bg(selected ? t.selected : t.hover))
+        .on_click((_e, cx) => { this.selected = path; this.handle.focus(); entry.dir ? this.toggle(path, cx) : this.show(path, cx); })
+        .child(entry.dir ? svg(`mods/my-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
+        .child(svg(`mods/my-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
+        .child(div().flex_1().min_w(0).truncate().child(entry.name))
+        .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))));
+      if (entry.dir && open) this.rows(path, depth + 1, out, t);
+    }
+    return out;
+  }
+
+  render(cx) {
+    if (key() !== this.context?.key) this.refresh(cx);
+    // Text state can't change while drawing: update the path field right after.
+    if (this.pathInput.value() !== (this.file ?? "")) cx.spawn(async cx => { this.pathInput.set_value(this.file ?? ""); cx.notify(); });
+    // The tab bar opened the panel on purpose: take the keyboard (focus can't move while drawing).
+    const asked = shared("my-files.focus");
+    if (asked !== this.focusSeen) { this.focusSeen = asked; cx.spawn(async cx => this.takeFocus(cx)); }
+    const t = theme();
+    const font = this.code ? settings() : null;
+    this.visible = [];
+    const rows = this.file ? [] : this.rows("", 0, [], t);
+    // Folders closed or the panel grew: keep the offset in range (not before it's measured or loaded).
+    if (this.viewH > 0 && rows.length && !this.loading) this.top = Math.max(0, Math.min(this.maxTop(), this.top));
+    const zoom = settings().zoom || 1, content = rows.length * ROW + 2 * PAD;
+    const thumbH = this.viewH > 0 && content > this.viewH ? Math.max(24, this.viewH * this.viewH / content) : 0;
+    const thumbY = thumbH ? (this.top / this.maxTop()) * (this.viewH - thumbH) : 0;
+    const editorH = this.code ? this.editorH() : 0;
+    if (this.code && this.fviewH > 0) this.ftop = Math.max(0, Math.min(this.fileMaxTop(), this.ftop)); // the panel grew
+    const fthumbH = this.fviewH > 0 && editorH > this.fviewH ? Math.max(24, this.fviewH * this.fviewH / editorH) : 0;
+    const fthumbY = fthumbH ? (this.ftop / this.fileMaxTop()) * (this.fviewH - fthumbH) : 0;
+    const editorW = this.code ? this.editorW() : 0;
+    if (this.code && this.fviewW > 0) this.fleft = Math.max(0, Math.min(this.fileMaxLeft(), this.fleft));
+    const hthumbW = this.fviewW > 0 && editorW > this.fviewW ? Math.max(24, this.fviewW * this.fviewW / editorW) : 0;
+    const hthumbX = hthumbW ? (this.fleft / this.fileMaxLeft()) * (this.fviewW - hthumbW) : 0;
+    // Our line numbers: only the ones on screen, moved with the text.
+    const lh = this.code ? this.lineH() : 0, first = lh ? Math.floor(this.ftop / lh) : 0;
+    const shown = lh ? Math.min(this.flines - first, Math.ceil(this.fviewH / lh) + 2) : 0;
+    const gutterW = this.code ? String(this.flines).length * this.charW() + 22 : 0;
+    return v_flex().id("files").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
+      .track_focus(this.handle).focus(s => s.border_color(t.accent)).on_key_down((e, cx) => this.onKey(e, cx))
+      .on_key_up(e => this.onKeyUp(e)).on_modifiers_changed(e => { if (!e.modifiers.control) this.stopScroll(); })
+      .child(h_flex().h(30).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
+        .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); this.handle.focus(); cx.notify(); }).child("←")))
+        .child(div().font_semibold().child("files"))
+        .child(this.file
+          // The file's path as selectable text (a read-only field; 7.2px a character in the 12px monospace UI font).
+          ? h_flex().flex_1().min_w(0).justify_end().child(Input.new(this.pathInput).w(this.file.length * 7.2 + 8).max_w_full().text_size(12).text_color(t.dim))
+          : div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(this.root?.split(/[\\/]/).pop() ?? "")))
+      .when(!this.file && (Boolean(this.error) || !this.entries.get("")?.length), el => el.child(div().flex_none().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
+      .when(!this.file, el => el.child(div().id("files-tree").relative().flex_1().min_h(0).overflow_hidden()
+        .on_size_change((size, cx) => { this.viewH = size.height / (settings().zoom || 1); cx.notify(); })
+        .on_mouse_down("left", (_e, cx) => { this.handle.focus(); cx.notify(); })
+        .on_scroll_wheel((e, cx) => { if (this.setTop(this.top - e.delta.y / zoom)) cx.notify(); })
+        .on_window_mouse_move((e, cx) => {
+          if (!this.drag) return;
+          if (e.pressed_button !== "left") { this.drag = null; cx.notify(); return; }
+          const travel = this.viewH - thumbH;
+          if (travel > 0 && this.setTop(this.drag.top + (e.position.y - this.drag.y) / zoom * this.maxTop() / travel)) cx.notify();
+        })
+        .on_window_mouse_up("left", (_e, cx) => { if (this.drag) { this.drag = null; cx.notify(); } })
+        .child(v_flex().flex_none().w_full().mt(-this.top).p(PAD).children(rows))
+        .when(thumbH > 0, el => el.child(div().id("files-thumb").absolute().right(2).top(thumbY).w(6).h(thumbH).rounded(3)
+          .bg(this.drag ? t.muted : t.border).hover(s => s.bg(t.muted))
+          .on_mouse_down("left", (e, cx) => { this.drag = { y: e.position.y, top: this.top }; this.handle.focus(); cx.stop_propagation(); cx.notify(); })))))
+      .when(!this.file && this.limited, el => el.child(div().flex_none().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))
+      .when(Boolean(this.file), el => el.child(this.code
+        ? h_flex().id("files-editor").flex_1().min_h(0).items_start().overflow_hidden()
+            .on_window_mouse_move((e, cx) => {
+              const d = this.fdrag;
+              if (!d) return;
+              if (e.pressed_button !== "left") { this.fdrag = null; cx.notify(); return; }
+              const moved = d.axis === "y"
+                ? this.fviewH - fthumbH > 0 && this.setFileTop(d.from + (e.position.y - d.at) / zoom * this.fileMaxTop() / (this.fviewH - fthumbH))
+                : this.fviewW - hthumbW > 0 && this.setFileLeft(d.from + (e.position.x - d.at) / zoom * this.fileMaxLeft() / (this.fviewW - hthumbW));
+              if (moved) cx.notify();
+            })
+            .on_window_mouse_up("left", (_e, cx) => { if (this.fdrag) { this.fdrag = null; cx.notify(); } })
+            .child(div().relative().flex_none().w(gutterW).h_full().overflow_hidden()
+              .children(Array.from({ length: Math.max(0, shown) }, (_, i) =>
+                div().absolute().left(0).w(gutterW).top((first + i) * lh - this.ftop).h(lh).flex().items_center().justify_end().pr(14)
+                  .font_family(font.font_family).text_size(font.font_size).text_color(t.dim).child(String(first + i + 1)))))
+            .child(div().id("files-text").relative().flex_1().min_w(0).h_full().overflow_hidden()
+              .on_size_change((size, cx) => {
+                const z = settings().zoom || 1;
+                this.fviewW = size.width / z; this.fviewH = size.height / z; cx.notify();
+              })
+              .child(div().absolute().top(-this.ftop).left(-this.fleft).w(editorW).h(editorH)
+                .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).size_full()))
+              // Over the text: takes wheel scrolling first and stops it, so the editor never scrolls
+              // itself (it would run past the end into blank space). Clicks and selection pass through.
+              // Shift+wheel scrolls sideways.
+              .child(div().id("files-wheel").absolute().top(0).left(0).size_full()
+                .on_scroll_wheel((e, cx) => {
+                  let dx = e.delta.x, dy = e.delta.y;
+                  if (e.modifiers.shift && dx === 0) { dx = dy; dy = 0; }
+                  cx.stop_propagation();
+                  const a = this.setFileTop(this.ftop - dy / zoom), b = this.setFileLeft(this.fleft - dx / zoom);
+                  if (a || b) cx.notify();
+                }))
+              .when(fthumbH > 0, el => el.child(div().id("files-fthumb").absolute().right(2).top(fthumbY).w(6).h(fthumbH).rounded(3)
+                .bg(this.fdrag?.axis === "y" ? t.muted : t.border).hover(s => s.bg(t.muted))
+                .on_mouse_down("left", (e, cx) => { this.fdrag = { axis: "y", at: e.position.y, from: this.ftop }; cx.stop_propagation(); cx.notify(); })))
+              .when(hthumbW > 0, el => el.child(div().id("files-hthumb").absolute().bottom(2).left(hthumbX).h(6).w(hthumbW).rounded(3)
+                .bg(this.fdrag?.axis === "x" ? t.muted : t.border).hover(s => s.bg(t.muted))
+                .on_mouse_down("left", (e, cx) => { this.fdrag = { axis: "x", at: e.position.x, from: this.fleft }; cx.stop_propagation(); cx.notify(); }))))
+        : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")));
+  }
+}

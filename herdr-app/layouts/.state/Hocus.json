@@ -1,27 +1,15 @@
 {
   "nodes": {
-    "agents": {
+    "panel": {
       "size": {
-        "weight": 1.0263529
+        "px": 1059.0
       }
-    },
-    "panel-body": {
-      "active": "changes"
     },
     "sidebar": {
       "size": {
-        "px": 188.0
-      }
-    },
-    "spaces": {
-      "size": {
-        "weight": 0.9736471
+        "px": 197.0
       }
     }
-  },
-  "theme": {
-    "light": "paper",
-    "dark": "graphite"
   },
   "file": {
     "id": "root",
@@ -104,7 +92,7 @@
                             "id": "files",
                             "type": "block",
                             "content": {
-                              "mod": "files"
+                              "mod": "my-files"
                             }
                           },
                           {

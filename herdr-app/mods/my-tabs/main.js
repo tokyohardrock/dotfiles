@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, updates } from "herdr";
+import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, updates, nextCommand } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -11,10 +11,27 @@ function find(node, id) {
   return null;
 }
 
+// Tells the panel it was opened on purpose, so it takes the keyboard (my-files listens).
+function opened(id) { if (id === "files") setShared("my-files.focus", Date.now()); }
+
 export default class Tabs extends View {
-  init() {
+  init(_props, cx) {
     this.pressed = null;
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
+    // Keys: "my-tabs.files" / "my-tabs.changes" act like the tab bar's panel buttons.
+    cx.spawn(async cx => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "files" || c === "changes") this.togglePanel(c);
+        cx.notify();
+      }
+    });
+  }
+
+  togglePanel(id) {
+    const root = layout(), panel = find(root, "panel"), body = find(root, "panel-body");
+    if (panel && !panel.hidden && body?.active === id) run("layout.hide", { id: "panel" });
+    else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); opened(id); }
   }
 
   // The side panel is remembered per space: switching shows that space's choice
@@ -85,7 +102,7 @@ export default class Tabs extends View {
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click(() => {
           if (on) run("layout.hide", { id: "panel" });
-          else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
+          else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); opened(id); }
         }).child(svg(icon).size(14)).child(label);
     };
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome)

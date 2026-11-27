@@ -1,11 +1,11 @@
 {
   "agents": {
-    "main.js": "292e8b6f8ff61305",
+    "main.js": "1cf79c0c5f578fcd",
     "mod.json": "c1d087260ba7b076"
   },
   "changes": {
     "changes.svg": "8a5b4c45adcb0ef1",
-    "main.js": "10c3b0792f63b814",
+    "main.js": "c5787c31283d4146",
     "mod.json": "433fbf9dfa3e359a"
   },
   "confirm": {
@@ -17,7 +17,7 @@
     "chevron-right.svg": "7867764fc431794c",
     "file.svg": "316c5ba4beaebfe1",
     "folder.svg": "64e7b5165472b129",
-    "main.js": "95e3448d12d57c8c",
+    "main.js": "8e4488e3fac5776c",
     "mod.json": "433fbf9dfa3e359a"
   },
   "help": {
@@ -34,11 +34,11 @@
     "json": "657fdb5a0f469344"
   },
   "machine-add": {
-    "main.js": "edd5ed426d5ccbba",
+    "main.js": "e72d2e8416071893",
     "mod.json": "20fc0fe012d028a0"
   },
   "menu": {
-    "main.js": "8b5fe9d0ffa3be3a",
+    "main.js": "54b66f522e6e075f",
     "mod.json": "433fbf9dfa3e359a"
   },
   "new-menu": {
@@ -47,7 +47,7 @@
   },
   "pane": {
     "close.svg": "a5b3c4e8f1b96e70",
-    "main.js": "0baad3eb9f8b8df1",
+    "main.js": "319ae828b1629cd2",
     "mod.json": "100e8915b26fb6b1",
     "split-down.svg": "5fb017357dcb7d15",
     "split-right.svg": "3f66f78fb7e964b4",
@@ -55,11 +55,11 @@
     "zoom.svg": "4b2c0cf1547241c1"
   },
   "peek": {
-    "main.js": "f1b1155f238acbd0",
+    "main.js": "a28e16789a3fe87e",
     "mod.json": "4f60f6ff15f11c9b"
   },
   "picker": {
-    "main.js": "926f800a7c1ee141",
+    "main.js": "a8e545ed36e7acc2",
     "mod.json": "e83a267b6fca8488"
   },
   "prompt": {
@@ -67,11 +67,11 @@
     "mod.json": "433fbf9dfa3e359a"
   },
   "spaces": {
-    "main.js": "b53526708eb1ddab",
+    "main.js": "8067902d05d475e4",
     "mod.json": "4a42ed2202338077"
   },
   "tabs": {
-    "main.js": "c5e6c89ffea5c47a",
+    "main.js": "ff113941edac1a02",
     "mod.json": "a504d5ac991bc4cc",
     "win-close.svg": "ca74932a6d3f1a90",
     "win-max.svg": "4bbb4fb6a79ab51d",
@@ -94,7 +94,7 @@
     "mod.json": "d8c5e5fe692faad8"
   },
   "toast": {
-    "main.js": "c2563eb708ecb359",
+    "main.js": "170541ea3a0600b4",
     "mod.json": "433fbf9dfa3e359a"
   },
   "win98": {
@@ -105,7 +105,7 @@
     "art/sounds.ts": "e77010496110c14c",
     "clippy.js": "286a80c4120638f8",
     "desktop.js": "0ebcff86d2e835fe",
-    "dialog.js": "d418c45398a005f2",
+    "dialog.js": "dc40f5f169fce816",
     "fonts/LICENSE-MSSansSerif.txt": "98ed307c3f61afbe",
     "fonts/LICENSE-PxPlus.txt": "0f81b235cae14003",
     "fonts/PixelatedMSSansSerif-Bold.ttf": "b1918b7ae2710380",
@@ -337,7 +337,7 @@
     "sounds/start.mp3": "0699c6b9506851a5",
     "sounds/startup.mp3": "fc48ee7e1528328b",
     "sounds/tada.mp3": "b7b06be281de0c56",
-    "taskbar.js": "1198213484f36307",
+    "taskbar.js": "6632ec475307a882",
     "window.js": "da3f6ea18875b4d2"
   },
   "workspace-chrome": {
@@ -360,8 +360,9 @@
     "minus.svg": "9f34bc47ac7d5194",
     "mod.json": "433fbf9dfa3e359a",
     "monitor.svg": "dfa84aaf3437b005",
+    "panel-bottom.svg": "06654105db59829d",
     "panel-left.svg": "4ac40d4f8fb48066",
-    "panel-right.svg": "58f39adf86d954d9",
+    "panel-right.svg": "d152a257d0b43bfc",
     "pin-off.svg": "7a8c130e50675238",
     "pin.svg": "164319cfd4d68176",
     "plus.svg": "780626bfae0a5bdd",
@@ -376,11 +377,11 @@
     "x.svg": "b371ad85aff6b5ff"
   },
   "workspace-status": {
-    "main.js": "fd4655b33806d999",
+    "main.js": "a1db108171cdb9d7",
     "mod.json": "433fbf9dfa3e359a"
   },
   "worktree": {
-    "main.js": "cfc208e54751fe6d",
+    "main.js": "8f5526695b266476",
     "mod.json": "433fbf9dfa3e359a"
   }
 }

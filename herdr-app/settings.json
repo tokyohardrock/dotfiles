@@ -1,11 +1,15 @@
 {
-  "zoom": 1.3,
+  "zoom": 1.2000000476837158,
   "sounds": {
     "enabled": true
   },
+  "font": "JetBrains Mono NL",
   "font_size": 13.0,
   "font_ligatures": false,
-  "ui_font": "JetBrains Mono",
+  "terminal_line_height": 1.0,
+  "terminal_cell_width": 1.0,
+  "terminal_scroll_speed": 1.0,
+  "ui_font": "JetBrains Mono NL",
   "telemetry": false,
   "minimum_contrast": 1.0
 }
