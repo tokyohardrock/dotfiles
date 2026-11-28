@@ -23,3 +23,11 @@
   font_size × 0.6 (measured, JetBrains Mono). The editor's own line numbers
   and folding are off; `my-files` draws a fixed line-number gutter itself.
   Shift+wheel or a sideways wheel scroll horizontally (no ctrl-left/right keys); a bottom thumb drags.
+- Find in the `my-files` preview: ctrl-shift-f (Cmd-F on macOS), like the terminal's
+  find bar. A bar just under the header at the right (top 38, like the terminal one); typing searches live (case-insensitive,
+  from the top of what's shown), Enter / Shift-Enter next / previous (wraps), Escape
+  closes and gives the keyboard back to the panel; reopening selects the old query.
+  The editor has no highlight API, so `my-files` draws the match boxes itself over the
+  text with the same line pitch / column width math (TEXT_X = 5 left, EDIT_PAD_Y = 0: line 1 starts at
+  the editor's top, measured); tabs count as 4 columns, wide (CJK) characters aren't
+  handled. The current match is also selected in the editor (copyable).

@@ -33,6 +33,13 @@ const PER_FOLDER = 500, TOTAL = 5000;
 const ROW = 28, PAD = 6;
 // The preview's text inset from the editor's left edge (no gutter), in script px.
 const EDIT_PAD_X = 8;
+// The first line's top inside the editor, in script px (measured: none; lines start at 0 like the gutter).
+const EDIT_PAD_Y = 0;
+// Where the first column's text really starts, in script px (measured from screenshots: 5, not EDIT_PAD_X).
+const TEXT_X = 5;
+// Find in the preview: at most this many matches are kept and highlighted.
+const MAX_MATCHES = 10000;
+const FIND_BG = "#d8be8755", FIND_CUR = "#e8a75ccc";
 // Code preview palette, matching the screenshots pixel for pixel.
 const SYN = { fg: "#d2d4d9", rose: "#dc8c95", gold: "#d8be87", sage: "#a6bd91", lavender: "#b5a2ce",
   teal: "#8cbdc3", mint: "#b9d4cf", comment: "#6c6f77", punct: "#818793" };
@@ -76,6 +83,13 @@ export default class Files extends View {
     this.fleft = 0; this.fviewW = 0; this.fcols = 0; // and sideways
     this.selected = null; this.visible = [];
     this.focusSeen = shared("my-files.focus");
+    // Find in the shown file (ctrl-f / ctrl-shift-f), like the terminal's find bar.
+    this.findInput = InputState.new({ placeholder: "Find in file" });
+    this.findOpen = false; this.findFocused = false; this.matches = []; this.match = -1; this.lineStarts = [0];
+    this.findInput.on("change", (_e, cx) => { this.runFind(true); cx.notify(); });
+    this.findInput.on("submit", (_e, cx) => { if (this.enterSeen) { this.enterSeen = false; return; } this.step(1, cx); });
+    this.findInput.on("focus", () => { this.findFocused = true; });
+    this.findInput.on("blur", () => { this.findFocused = false; });
     cx.spawn(async cx => {
       for (;;) {
         const c = await nextCommand();
@@ -240,9 +254,19 @@ export default class Files extends View {
   }
 
   onKey(e, cx) {
+    const m = e.modifiers, plain = !m.control && !m.alt && !m.platform && !m.shift;
+    const findKey = (m.control && m.shift || m.platform && !m.shift) && !m.alt && e.key.toLowerCase() === "f"; // ctrl-shift-f (Cmd-F on macOS), as in terminals
+    // The find field has the keyboard: Enter / Shift-Enter move, Escape closes, the rest types.
+    if (this.findOpen && this.findFocused) {
+      if (e.key === "enter" && !m.control && !m.alt) { this.enterSeen = true; this.step(m.shift ? -1 : 1, cx); }
+      else if (e.key === "escape") this.closeFind(cx);
+      else if (findKey) this.openFind(cx);
+      else return;
+      cx.stop_propagation(); return;
+    }
     // The panel itself, or the preview's text after a click in it (not the path field).
     if (!this.handle.is_focused() && !this.editorFocused) return;
-    const m = e.modifiers, plain = !m.control && !m.alt && !m.platform && !m.shift;
+    if (findKey && this.file && this.code && !this.copyMenu) { this.openFind(cx); cx.stop_propagation(); return; }
     if (this.copyMenu) return this.onMenuKey(e, cx);
     if (m.control && m.shift && !m.alt && e.key.toLowerCase() === "c") { this.openCopyMenu(cx); cx.stop_propagation(); return; }
     // ctrl-up/down scroll the tree one row, or the preview one line, without moving the selection.
@@ -283,6 +307,98 @@ export default class Files extends View {
       default: return;
     }
     cx.stop_propagation();
+  }
+
+  // ctrl-f: open the find bar with its query selected, so typing replaces it.
+  openFind(cx) {
+    this.findOpen = true;
+    if (this.editorFocused) { this.code?.blur(); this.editorFocused = false; }
+    this.findInput.focus();
+    this.findInput.set_selected_range({ start: 0, end: this.findInput.value().length });
+    this.runFind(true);
+    cx.notify();
+  }
+
+  closeFind(cx) {
+    this.findOpen = false; this.matches = []; this.match = -1;
+    this.findInput.blur(); this.handle.focus();
+    cx?.notify();
+  }
+
+  // Every match of the query (case-insensitive) as [start, end) offsets in the file's text.
+  // `fromView`: pick the first match at or below the top of what's shown.
+  runFind(fromView) {
+    const q = this.findInput.value();
+    const prev = this.matches[this.match]?.[0] ?? -1;
+    this.matches = []; this.match = -1;
+    if (!this.findOpen || !this.code || !q) return;
+    const text = this.code.value();
+    const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+    for (let r; (r = re.exec(text)) && this.matches.length < MAX_MATCHES;) {
+      if (!r[0].length) { re.lastIndex++; continue; }
+      this.matches.push([r.index, r.index + r[0].length]);
+    }
+    if (!this.matches.length) return;
+    const from = fromView ? this.lineStarts[Math.max(0, Math.floor((this.ftop - EDIT_PAD_Y) / this.lineH()))] ?? 0 : prev;
+    const i = this.matches.findIndex(([s]) => s >= from);
+    this.match = i < 0 ? 0 : i;
+    this.revealMatch();
+  }
+
+  step(by, cx) {
+    if (!this.matches.length) return;
+    this.match = (this.match + by + this.matches.length) % this.matches.length;
+    this.revealMatch();
+    cx.notify();
+  }
+
+  // A text offset's line and display column (tabs to the next multiple of 4).
+  where(offset) {
+    let lo = 0, hi = this.lineStarts.length - 1;
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (this.lineStarts[mid] <= offset) lo = mid; else hi = mid - 1; }
+    const text = this.code.value();
+    let col = 0;
+    for (let i = this.lineStarts[lo]; i < offset; i++) col = text[i] === "\t" ? col + 4 - (col % 4) : col + 1;
+    return { line: lo, col };
+  }
+
+  // Each match as boxes in editor px (one per line it covers).
+  boxes([start, end]) {
+    const a = this.where(start), b = this.where(end), lh = this.lineH(), cw = this.charW(), out = [];
+    for (let line = a.line; line <= b.line; line++) {
+      const c0 = line === a.line ? a.col : 0;
+      const c1 = line === b.line ? b.col : this.where(Math.max(this.lineStarts[line], (this.lineStarts[line + 1] ?? end + 1) - 1)).col + 1;
+      out.push({ top: EDIT_PAD_Y + line * lh, left: TEXT_X + c0 * cw, w: Math.max(cw / 2, (c1 - c0) * cw), h: lh });
+    }
+    return out;
+  }
+
+  // Scroll the current match into view (centered when it was off screen) and select it in the text.
+  revealMatch() {
+    const m = this.matches[this.match];
+    if (!m || !this.code) return;
+    this.code.set_selected_range({ start: m[0], end: m[1] });
+    const [box] = this.boxes(m);
+    if (this.fviewH > 0 && (box.top < this.ftop || box.top + box.h > this.ftop + this.fviewH)) this.setFileTop(box.top - (this.fviewH - box.h) / 2);
+    if (this.fviewW > 0 && (box.left < this.fleft || box.left + box.w > this.fleft + this.fviewW))
+      this.setFileLeft(box.left + box.w < this.fviewW - 40 ? 0 : box.left - 60);
+  }
+
+  findBar(t) {
+    const count = !this.findInput.value() ? "" : this.matches.length ? `${this.match + 1}/${this.matches.length}${this.matches.length >= MAX_MATCHES ? "+" : ""}` : "No results";
+    const btn = (id, label, by) => div().id(id).w(22).h(22).flex().items_center().justify_center().rounded(5).cursor_pointer()
+      .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => { by ? this.step(by, cx) : this.closeFind(cx); });
+    // Like the terminal's find bar: inside the content, just under the header, at the right.
+    return h_flex().id("files-find").absolute().top(38).right(16).w(340).h(34).pl(10).pr(6).gap(6).items_center().rounded(7)
+      .bg(t.popover).border_1().border_color(t.border).shadow_md().text_size(13)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .child(div().flex_1().min_w(0).child(Input.new(this.findInput).w_full().text_size(13)))
+      .child(div().flex_none().text_size(12).text_right().text_color(this.findInput.value() && !this.matches.length ? t.ansi1 : t.dim).child(count))
+      .child(btn("files-find-prev", "↑", -1).child("↑"))
+      .child(btn("files-find-next", "↓", 1).child("↓"))
+      .child(btn("files-find-close", "×", 0).child("×"));
   }
 
   watch(root, cx) {
@@ -370,6 +486,7 @@ export default class Files extends View {
   show(path, cx) {
     this.stopScroll();
     this.code?.release(); this.code = null; this.file = path; this.fileError = null; this.ftop = 0; this.fleft = 0; this.editorFocused = false;
+    if (this.findOpen) { this.findOpen = false; this.matches = []; this.match = -1; this.findInput.blur(); }
     if (!path || !cx) return;
     const context = this.context, root = this.root, on = this.on;
     cx.spawn(async cx => {
@@ -403,6 +520,9 @@ export default class Files extends View {
         this.code.set_soft_wrap(false);
         const lines = this.code.value().split("\n");
         this.flines = lines.length;
+        this.lineStarts = [0];
+        for (const line of lines) this.lineStarts.push(this.lineStarts[this.lineStarts.length - 1] + line.length + 1);
+        this.lineStarts.pop();
         // Widest line in columns, tabs to the next multiple of 4.
         this.fcols = lines.reduce((w, line) => {
           let c = 0;
@@ -432,6 +552,18 @@ export default class Files extends View {
         .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))));
       if (entry.dir && open) this.rows(path, depth + 1, out, t);
     }
+    return out;
+  }
+
+  // Highlight boxes for the matches inside the shown lines only.
+  visibleBoxes() {
+    const lh = this.lineH(), firstLine = Math.floor((this.ftop - EDIT_PAD_Y) / lh) - 1, lastLine = firstLine + Math.ceil(this.fviewH / lh) + 3;
+    const from = this.lineStarts[Math.max(0, firstLine)] ?? 0, to = this.lineStarts[Math.min(this.lineStarts.length - 1, Math.max(0, lastLine))] ?? Infinity;
+    let lo = 0, hi = this.matches.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (this.matches[mid][1] < from) lo = mid + 1; else hi = mid; }
+    const out = [];
+    for (let i = lo; i < this.matches.length && this.matches[i][0] <= to && out.length < 400; i++)
+      for (const b of this.boxes(this.matches[i])) out.push({ ...b, current: i === this.match });
     return out;
   }
 
@@ -513,6 +645,10 @@ export default class Files extends View {
               })
               .child(div().absolute().top(-this.ftop).left(-this.fleft).w(editorW).h(editorH)
                 .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).size_full()))
+              // Find: every match on screen, the current one stronger. Drawn over the text, see-through.
+              .children(this.findOpen ? this.visibleBoxes().map(({ top, left, w, h, current }) =>
+                div().absolute().top(top - this.ftop).left(left - this.fleft).w(w).h(h).rounded(2)
+                  .bg(current ? FIND_CUR : FIND_BG).when(current, el => el.opacity(0.55))) : [])
               // Over the text: takes wheel scrolling first and stops it, so the editor never scrolls
               // itself (it would run past the end into blank space). Clicks and selection pass through.
               // Shift+wheel scrolls sideways.
@@ -531,6 +667,7 @@ export default class Files extends View {
                 .bg(this.fdrag?.axis === "x" ? t.muted : t.border).hover(s => s.bg(t.muted))
                 .on_mouse_down("left", (e, cx) => { this.fdrag = { axis: "x", at: e.position.x, from: this.fleft }; cx.stop_propagation(); cx.notify(); }))))
         : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")))
+      .when(this.findOpen && Boolean(this.code), el => el.child(this.findBar(t)))
       .when(Boolean(this.copyMenu), el => el.child(this.copyMenuView(t)));
   }
 }
