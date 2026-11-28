@@ -2,13 +2,14 @@
   "nodes": {
     "panel": {
       "size": {
-        "px": 1059.0
+        "px": 1255.0
       }
     },
     "sidebar": {
       "size": {
         "px": 197.0
-      }
+      },
+      "hidden": true
     }
   },
   "file": {

@@ -81,6 +81,7 @@ export default class Files extends View {
         const c = await nextCommand();
         if (c === "focus") this.takeFocus(cx);
         else if (c === "copy-path") this.copyPath(cx);
+        else if (c === "copy-menu") this.openCopyMenu(cx);
       }
     });
     this.refresh(cx);
@@ -171,19 +172,79 @@ export default class Files extends View {
     if (this.repeat && ["up", "down", "control"].includes(e.key)) this.stopScroll();
   }
 
-  copyPath(cx) {
+  // The selected item (or the shown file): its full path and name.
+  target() {
+    if (!this.root) return null;
     const rel = this.file ?? this.selected;
-    if (!this.root) return;
-    const full = rel ? `${this.root}/${rel}` : this.root;
-    cx.write_to_clipboard(full);
-    notify({ title: "Copied path", body: full, timeout: 2000 });
+    const path = rel ? `${this.root}/${rel}` : this.root;
+    return { rel, path, name: path.split(/[\\/]/).filter(Boolean).pop() ?? path };
+  }
+
+  copyPath(cx) { this.copy("path", cx); }
+
+  copy(what, cx) {
+    const t = this.target();
+    this.copyMenu = null;
+    if (!t) { cx.notify(); return; }
+    const text = what === "name" ? t.name : t.path;
+    cx.write_to_clipboard(text);
+    notify({ title: what === "name" ? "Copied name" : "Copied path", body: text, timeout: 2000 });
+    cx.notify();
+  }
+
+  // ctrl-shift-c: a small menu by the selected row (Copy name / Copy path).
+  openCopyMenu(cx) {
+    const t = this.target();
+    if (!t) return;
+    let y = 34;
+    if (!this.file) {
+      const i = this.visible.findIndex(r => r.path === this.selected);
+      if (i >= 0) y = 30 + PAD + (i + 1) * ROW - this.top + 2;
+      y = Math.max(34, Math.min(y, 30 + this.viewH - 70));
+    }
+    if (this.editorFocused) { this.code?.blur(); this.editorFocused = false; }
+    this.copyMenu = { y, index: 0 };
+    this.handle.focus();
+    cx.notify();
+  }
+
+  onMenuKey(e, cx) {
+    const m = this.copyMenu, items = ["name", "path"];
+    switch (e.key) {
+      case "up": case "down": case "tab": m.index = (m.index + 1) % 2; break;
+      case "enter": case "space": this.copy(items[m.index], cx); break;
+      case "n": this.copy("name", cx); break;
+      case "p": this.copy("path", cx); break;
+      case "escape": this.copyMenu = null; break;
+      default: if (!(e.modifiers.control && e.modifiers.shift && e.key.toLowerCase() === "c")) return cx.stop_propagation();
+        this.copyMenu = null;
+    }
+    cx.stop_propagation(); cx.notify();
+  }
+
+  copyMenuView(t) {
+    const m = this.copyMenu;
+    const item = (i, what, label, hint) => h_flex().id(`files-copy-${what}`).h(26).px(10).gap(16).items_center().justify_between().rounded(5).cursor_pointer()
+      .bg(m.index === i ? t.selected : t.popover).hover(s => s.bg(t.hover))
+      .on_mouse_move((_e, cx) => { if (m.index !== i) { m.index = i; cx.notify(); } })
+      .on_click((_e, cx) => this.copy(what, cx))
+      .child(div().child(label)).child(div().text_size(11).text_color(t.dim).child(hint));
+    return div().id("files-copy-backdrop").absolute().top(0).left(0).size_full()
+      .on_mouse_down("left", (_e, cx) => { this.copyMenu = null; cx.stop_propagation(); cx.notify(); })
+      .on_scroll_wheel((_e, cx) => cx.stop_propagation())
+      .child(v_flex().id("files-copy-menu").absolute().top(m.y).left(16).w(170).p(4).gap(2).rounded(7)
+        .bg(t.popover).border_1().border_color(t.border).shadow_md()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .child(item(0, "name", "Copy name", "N"))
+        .child(item(1, "path", "Copy path", "P")));
   }
 
   onKey(e, cx) {
     // The panel itself, or the preview's text after a click in it (not the path field).
     if (!this.handle.is_focused() && !this.editorFocused) return;
     const m = e.modifiers, plain = !m.control && !m.alt && !m.platform && !m.shift;
-    if (m.control && m.shift && !m.alt && e.key.toLowerCase() === "c") { this.copyPath(cx); cx.stop_propagation(); return; }
+    if (this.copyMenu) return this.onMenuKey(e, cx);
+    if (m.control && m.shift && !m.alt && e.key.toLowerCase() === "c") { this.openCopyMenu(cx); cx.stop_propagation(); return; }
     // ctrl-up/down scroll the tree one row, or the preview one line, without moving the selection.
     if (m.control && !m.shift && !m.alt && !m.platform && (e.key === "up" || e.key === "down")) {
       if (!e.is_held || !this.repeat) this.startScroll(e.key === "up" ? -1 : 1, cx); // system repeats: ours runs already
@@ -402,7 +463,7 @@ export default class Files extends View {
     const lh = this.code ? this.lineH() : 0, first = lh ? Math.floor(this.ftop / lh) : 0;
     const shown = lh ? Math.min(this.flines - first, Math.ceil(this.fviewH / lh) + 2) : 0;
     const gutterW = this.code ? String(this.flines).length * this.charW() + 22 : 0;
-    return v_flex().id("files").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
+    return v_flex().id("files").relative().size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .track_focus(this.handle).focus(s => s.border_color(t.accent)).on_key_down((e, cx) => this.onKey(e, cx))
       .on_key_up(e => this.onKeyUp(e)).on_modifiers_changed(e => { if (!e.modifiers.control) this.stopScroll(); })
       .child(h_flex().h(30).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
@@ -469,6 +530,7 @@ export default class Files extends View {
               .when(hthumbW > 0, el => el.child(div().id("files-hthumb").absolute().bottom(2).left(hthumbX).h(6).w(hthumbW).rounded(3)
                 .bg(this.fdrag?.axis === "x" ? t.muted : t.border).hover(s => s.bg(t.muted))
                 .on_mouse_down("left", (e, cx) => { this.fdrag = { axis: "x", at: e.position.x, from: this.fleft }; cx.stop_propagation(); cx.notify(); }))))
-        : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")));
+        : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")))
+      .when(Boolean(this.copyMenu), el => el.child(this.copyMenuView(t)));
   }
 }
