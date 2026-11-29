@@ -7,34 +7,54 @@
 // custom settings, run `zed: open default settings` from the
 // command palette (cmd-shift-p / ctrl-shift-p)
 {
-  "agent": {
-    "default_model": {
-      "provider": "openai",
-      "model": "gpt-5.2-codex",
-    },
-    "favorite_models": [],
-    "model_parameters": [],
+  "disable_ai": true,
+  "terminal": {
+    "button": false
   },
-
+  "debugger": {
+    "button": false
+  },
+  "status_bar": {
+    "cursor_position_button": false
+  },
+  "search": {
+    "button": false
+  },
   "show_edit_predictions": false,
-
-  "edit_predictions": {
-    "mode": "subtle",
-    "provider": "zed",
+  "cli_default_open_behavior": "existing_window",
+  "project_panel": {
+    "dock": "right",
+  },
+  "outline_panel": {
+    "button": false,
+    "dock": "left",
+  },
+  "collaboration_panel": {
+    "button": false,
+    "dock": "left",
+  },
+  "git_panel": {
+    "button": false,
+    "dock": "left",
   },
 
-  "icon_theme": "Symbols Icon Theme",
+  "icon_theme": {
+    "mode": "light",
+    "light": "Symbols Icon Theme",
+    "dark": "Symbols Icon Theme",
+  },
 
-  "buffer_font_family": "JetBrains Mono NL",
+  "buffer_font_family": "JetBrains Mono",
+  "buffer_font_size": 16,
 
-  "ui_font_size": 16,
-
-  "buffer_font_size": 15,
+  "buffer_font_features": {
+    "calt": false,
+  },
 
   "theme": {
     "mode": "dark",
     "light": "One Light",
-    "dark": "zedokai-darkest-machine",
+    "dark": "Graphite Dark",
   },
 
   "experimental.theme_overrides": {
@@ -53,4 +73,5 @@
   },
 
   "relative_line_numbers": "enabled",
+
 }
