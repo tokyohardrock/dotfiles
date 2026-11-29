@@ -18,10 +18,10 @@
 ---
 
 **Custom Herdr features**
-- Ctrl+Shift+E to open a file explorer
-- Alt+Right or just click to focus on file explorer like on a default pane
-- Up/Down to navigate through files and directories, Enter to expand a directory
-- Ctrl+Up/Down to scroll the tree/file
-- Shift+Ctrl+C to copy selected directory/file name or path
-- Ctrl+Shift+F to find text in a file
-- Esc to exit the file content view
+- ```Ctrl+Shift+E``` to open a file explorer
+- ```Alt+Right``` or just ```mouse click``` to focus on file explorer like on a default pane
+- ```Up/Down``` to navigate through files and directories, ```Enter``` to expand a directory
+- ```Ctrl+Up/Down``` to scroll the tree/file
+- ```Shift+Ctrl+C``` to copy selected directory/file name or path
+- ```Ctrl+Shift+F``` to find text in a file
+- ```Esc``` to exit the file content view
