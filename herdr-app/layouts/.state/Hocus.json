@@ -2,14 +2,13 @@
   "nodes": {
     "panel": {
       "size": {
-        "px": 1255.0
+        "px": 972.0
       }
     },
     "sidebar": {
       "size": {
         "px": 197.0
-      },
-      "hidden": true
+      }
     }
   },
   "file": {
@@ -60,7 +59,7 @@
                       "pane": {
                         "header": {
                           "content": {
-                            "mod": "pane"
+                            "mod": "my-pane"
                           },
                           "reveal": "always",
                           "height": 30.0,

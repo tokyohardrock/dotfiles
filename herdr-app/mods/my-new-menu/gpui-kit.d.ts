@@ -273,8 +273,11 @@ declare module "gpui-kit" {
     | "right_center"
     ;
 
-  /** Which pointer button opens a `Popover`. */
-  export type MouseButton = "left" | "right" | "middle";
+  /**
+   * A pointer button, for `on_mouse_down`, `on_mouse_up` and which one opens
+   * a `Popover`. HERDR: `back` and `forward` are the mouse's side buttons.
+   */
+  export type MouseButton = "left" | "right" | "middle" | "back" | "forward";
 
   /**
    * The script-side context for one host call.
@@ -476,6 +479,8 @@ declare module "gpui-kit" {
     local_position: Point;
     bounds: import("gpui-shell").ElementBounds;
     modifiers: Modifiers;
+    /** Left, right, or middle when the move reports one of those buttons as held. */
+    pressed_button?: MouseButton;
   }
 
   /**
@@ -731,6 +736,13 @@ declare module "gpui-kit" {
     on_click<Self extends Element>(this: Self, handler: (event: ClickEvent, cx: Context) => void): Self;
     /** GPUI `InteractiveElement::on_mouse_move`, delivered while this element is hovered. */
     on_mouse_move<Self extends Element>(this: Self, handler: (event: MouseMoveEvent, cx: Context) => void): Self;
+    /**
+     * Every pointer move in the window, wherever the pointer is, with positions
+     * against this element's box. For a drag that should keep following the
+     * pointer after it leaves the element it started on. Passive observer.
+     * Use on div, h_flex, or v_flex.
+     */
+    on_window_mouse_move<Self extends Element>(this: Self, handler: (event: MouseMoveEvent, cx: Context) => void): Self;
     /** div/h_flex/v_flex: initial size and changed layout size, in logical pixels.
      * Runs after layout, even without pointer movement. Use a stable id. */
     on_size_change<Self extends Element>(this: Self, handler: (size: { width: number; height: number }, cx: Context) => void): Self;
@@ -778,6 +790,14 @@ declare module "gpui-kit" {
     ): Self;
     /** GPUI `InteractiveElement::on_mouse_up`, for one button. */
     on_mouse_up<Self extends Element>(this: Self,
+      button: MouseButton,
+      handler: (event: MouseButtonEvent, cx: Context) => void,
+    ): Self;
+    /**
+     * Passively observes releases of `button` anywhere in the window, including
+     * releases handled by terminals. Use on div, h_flex, or v_flex.
+     */
+    on_window_mouse_up<Self extends Element>(this: Self,
       button: MouseButton,
       handler: (event: MouseButtonEvent, cx: Context) => void,
     ): Self;
@@ -20734,12 +20754,43 @@ declare module "gpui-base" {
   export const Checkbox: ComponentType;
   /** A controlled switch. No styling. */
   export const Switch: ComponentType;
+  /** HERDR: a settled selection in a TextView. */
+  export interface TextViewSelection {
+    /** The selected text in this view, trimmed as when copying it. */
+    text: string;
+    /**
+     * UTF-16 offsets into the Markdown source the selection came from, so
+     * `markdown.slice(range.start, range.end)` includes any markup inside it.
+     * Absent in HTML or when the selection doesn't map to the current source.
+     */
+    range?: InputRange;
+    /** Where the selection ended, in logical window pixels. Absent for select-all. */
+    position?: import("gpui-kit").Point;
+  }
   /** Rich HTML or Markdown text. CSS in HTML is not supported. */
   export interface TextViewElement extends NativeElement {
     /** Overrides TextView's default URL opening and reports the resolved URL. */
     on_link_click(handler: (url: string, cx: Context) => void): this;
+    /**
+     * HERDR: called when a selection settles (the pointer is released, a
+     * double or triple click, select-all), and with `null` when a reported
+     * selection is cleared. Whitespace alone reports as `null`.
+     */
+    on_selection_change(handler: (selection: TextViewSelection | null, cx: Context) => void): this;
+    /**
+     * HERDR: paints `color` behind the text rendered from `[start, end)`,
+     * UTF-16 offsets into the Markdown source, like `selection.range`. Chain once
+     * per range; later ones paint over earlier ones. Markdown only.
+     */
+    highlight_range(start: number, end: number, color: Color): this;
     selectable(value?: boolean): this;
     scrollable(value?: boolean): this;
+    /**
+     * Whether raw HTML in Markdown renders as HTML (the default). `false`
+     * shows HTML tags and blocks as literal text. Markdown autolinks outside
+     * the HTML stay clickable. Applies to `TextView.markdown`.
+     */
+    raw_html(value?: boolean): this;
   }
   export const TextView: {
     html(id: string, html: string): TextViewElement;
@@ -21327,8 +21378,28 @@ declare module "gpui-base" {
     render: (range: ItemRange, cx: Context) => Element[],
   ): NativeElement;
 
+  /**
+   * Where a scroll area is, read from its handle. Lengths are in the pixels a
+   * script writes, so a row written `.h(30)` moves `offset()` by 30 at any zoom.
+   * Values are the last layout's, kept while the area is hidden; a `scroll_to_*`
+   * request shows here once it has run. Event positions and `on_size_change` sizes
+   * are window px: divide them by `settings().zoom` before mixing them with these.
+   * Read in an event handler or a task after layout. All zero before the first frame.
+   */
+  export interface ScrollPosition {
+    /** How far the content has scrolled from its start: `{ x: 0, y: 0 }` there, never negative. */
+    offset(): import("gpui-kit").Point;
+    /** The scrollable extent, including padding and at least as large as the viewport. */
+    content_size(): import("gpui-kit").Size;
+    /**
+     * The size of the part on screen. The area is at its end when
+     * `offset().y + viewport_size().height >= content_size().height - 1`.
+     */
+    viewport_size(): import("gpui-kit").Size;
+  }
+
   /** A plain scroll area's position. Create in init() and attach with track_scroll. */
-  export interface ScrollHandle {
+  export interface ScrollHandle extends ScrollPosition {
     /** Reveal the zero-based direct child with the smallest scroll needed.
      * Works on plain overflow_*_scroll and overflow_*_scrollbar elements.
      * Requests are consumed once, after layout; already visible children stay put.
@@ -21346,9 +21417,10 @@ declare module "gpui-base" {
    * it. Create it in `init()` and hand it to the list with `track_scroll`.
    *
    * A list without one still scrolls, and a `Scrollbar` named after the list
-   * still drives it; this is only needed to scroll it from code.
+   * still drives it; this is only needed to scroll it from code, or to read
+   * where it is.
    */
-  export interface VirtualListScrollHandle {
+  export interface VirtualListScrollHandle extends ScrollPosition {
     /**
      * Puts the item at `index` on screen before the next frame. `"top"` (the
      * default) brings it to the near edge, `"center"` to the middle.
@@ -21415,6 +21487,12 @@ declare module "gpui-base" {
     set_loading(loading: boolean): void;
     /** Moves the keyboard onto the input. */
     focus(): void;
+    /**
+     * Gives up the keyboard if the input has focus. The state stays usable
+     * and receives its usual `blur` event as focus moves away.
+     */
+    blur(): void;
+    /** Frees the state; it can't be read or drawn afterwards. Not a blur. */
     release(): boolean;
   }
 
@@ -21475,6 +21553,12 @@ declare module "gpui-base" {
     set_soft_wrap(wrap: boolean): void;
     /** Moves the keyboard onto the textarea. */
     focus(): void;
+    /**
+     * Gives up the keyboard if the textarea has focus. The state stays usable
+     * and receives its usual `blur` event as focus moves away.
+     */
+    blur(): void;
+    /** Frees the state; it can't be read or drawn afterwards. Not a blur. */
     release(): boolean;
   }
 
@@ -21496,8 +21580,18 @@ declare module "gpui-base" {
     /** Replaces the selection with `text`, as typing would (one undo step). */
     replace(text: string): void;
     on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
+    /** Changes the indent once the file's style is known. `hard_tabs` defaults to false. */
+    set_tab_size(tab_size: number, hard_tabs?: boolean): void;
     /** Moves the keyboard onto the editor. */
     focus(): void;
+    /**
+     * Gives up the keyboard if the editor has focus. The state stays usable
+     * and receives its usual `blur` event as focus moves away.
+     */
+    blur(): void;
+    /** Wraps long lines instead of scrolling sideways, keeping the text and selection. */
+    set_soft_wrap(wrap: boolean): void;
+    /** Frees the state; it can't be read or drawn afterwards. Not a blur. */
     release(): boolean;
   }
   export const EditorState: {
@@ -21516,9 +21610,20 @@ declare module "gpui-base" {
       readonly?: boolean;
       /** Defaults to false. */
       soft_wrap?: boolean;
+      /** Spaces per indent and spacing of the indent guides, from 1 to 16 whole columns.
+       * Defaults to 2. The text renderer chooses the displayed width of tab characters. */
+      tab_size?: number;
+      /** Tab inserts a `\t` instead of spaces. Defaults to false. */
+      hard_tabs?: boolean;
       /** Semantic colors: keyword, string, comment, function, type, number,
        * constant, variable, operator, punctuation, boolean, string.escape.
-       * Values are concrete hex colors; unspecified UI colors follow the theme. */
+       * Markdown ("markdown" or "md") adds heading, strong, emphasis, code,
+       * quote, list and link. Unset heading, strong and list use keyword's color,
+       * code uses string, quote uses comment, and link URLs use function.
+       * Headings and strong text are bold. Emphasis is italic and inherits
+       * the editor foreground unless given its own color.
+       * Values are concrete hex colors. Built-in syntax colors use a dark palette.
+       * Unspecified editor UI colors follow the theme. */
       syntax?: Record<string, string>;
     }) => EditorState;
   };
@@ -22297,6 +22402,13 @@ declare module "herdr" {
    *  when the person cancels. `prompt`: the confirm button's text (default "Open"). */
   export function pickFolder(options?: { prompt?: string }): Promise<string | null>;
 
+  /** Opens the system's file picker (this machine). Resolves with the chosen files' absolute
+   *  paths, in the order the picker gives them, or null when the person cancels.
+   *  Rejects if the picker fails or a selected file path cannot be represented as a string.
+   *  `prompt`: the confirm button's text (default "Open"). `multiple`: allow several files
+   *  (default false). */
+  export function pickFiles(options?: { prompt?: string; multiple?: boolean }): Promise<string[] | null>;
+
   /** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or an MP3
    *  file (absolute, or relative to ~/.config/herdr-app). */
   export function playSound(sound: string): null;
@@ -22326,13 +22438,16 @@ declare module "herdr" {
    *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
    *   terminal.peek {terminal} (peek over the tab, with keep-as-tab and close),
    *   terminal.show {terminal?, pane?} (shown in the pane for now, in place of its own), terminal.copy, terminal.paste,
-   *   terminal.select {terminal?, at?: {row, col} | "cursor", mode?: "cell" | "word" | "line"} (replaces the selection; defaults to cursor and cell).
+   *   terminal.send_key {keys: string, terminal?} (one key in keys.json syntax, default: focused terminal, encoded in its current keyboard mode).
+   *   terminal.select {terminal?, at?: {row, col} | "cursor", to?: {row, col}, mode?: "cell" | "word" | "line"} (replaces the selection; defaults to cursor and cell).
+   *     With to, the view follows the exact moving end. Line mode with to covers whole screen rows,
+   *     including blank and soft-wrapped rows. Without to, word and line act like double and triple click.
    *   terminal.adjust_selection {terminal?, direction: "left" | "right" | "up" | "down" | "page_up" | "page_down" | "home" | "end" | "line_start" | "line_end"} (moves the inclusive moving end; view follows; fails without selection).
    *   terminal.clear_selection {terminal?}. No default keys or built-in copy mode.
    *   terminal.select_all {terminal?} (whole screen and scrollback, or only the alternate screen; Cmd+A on macOS).
    *   terminal.right_click {to: "program" | "menu", terminal?} (right-clicks to a program that takes the mouse; Shift: the menu).
    *   terminal.scroll {lines | pages | to: "top" | "bottom", terminal?} (Herdr's view of the history: negative goes up; pages may be fractional).
-   * Agents: agent.next, agent.prev (the agents list's order), agent.focus {terminal} (sub-agents too).
+   * Agents: agent.next, agent.prev, agent.select {index} (1 = first), agent.focus {terminal} (sub-agents too).
    * Layout (the shown layout's nodes by id): layout.toggle|show|hide {id}, layout.resize {id, px | weight},
    *   layout.select {stack, child}, layout.set {layout} (personal trees; shipped layouts: click/look fields only), layout.switch {name?} (no name: the next one).
    *   layout.clone {name, as?} duplicates and switches; mod.clone {name, as?} duplicates a mod.
@@ -22434,6 +22549,10 @@ declare module "herdr" {
     /** "done" means it finished while you weren't looking; it becomes "idle" once you look
      *  (here or on another Herdr client). */
     status: Status;
+    /** Epoch milliseconds when the agent's reported state last changed.
+     *  Looking at a done agent leaves this alone. Null if the core omits the initial
+     *  time (as with older cores for remote agents). */
+    since: number | null;
     /** What the agent reported (OSC 7501 `app`), e.g. "claude-code", "pi", "codex". */
     app: string | null;
     program: Program;
@@ -22487,15 +22606,19 @@ declare module "herdr" {
     movable: boolean;
     /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
     scroll?: PaneScroll | null;
+    /** Solid program background as #rrggbb under an opted-in header, including
+     *  the pane's veil. Null when the app draws the usual header. Live. */
+    program_background: string | null;
   }
 
   /** Every pane in every tab. A pane header mod finds its own with
    *  `panes().find((p) => p.pane === props().pane)`. Live. */
   export function panes(): PaneInfo[];
 
-  /** Sets agent.next / agent.prev order to match the list a mod displays.
-   *  Call when rendering the list. In memory only; missing agents are ignored, new agents
-   *  are appended in model order. Without a supplied order, navigation uses model order. */
+  /** Sets the navigation order for agent.next, agent.prev and agent.select.
+   *  Call when rendering the list. The last order stays in memory until another call or app restart.
+   *  Missing agents drop out of the order. Unlisted agents follow in model order.
+   *  Without a supplied order, navigation uses model order. */
   export function setAgentOrder(addresses: string[]): null;
 
   /** Every core terminal as `hc ls --json` describes it (address, argv, name, template, parent,
@@ -22506,6 +22629,16 @@ declare module "herdr" {
    *  selection is null when absent or without an attached view. Updates when selection changes,
    *  not on cursor motion or output. Start at the cursor with terminal.select and read selection.end. Live. */
   export function terminals(): (Record<string, any> & TerminalSelectionState)[];
+
+  /** Reads up to 128 rows from an attached terminal view, or returns null without a view.
+   *  from and count are nonnegative whole numbers. Row numbers match TerminalCell.
+   *  total includes the active screen. wrapped means the row wraps onto the next.
+   *  Empty cells have text ""; wide graphemes occupy two columns. Wide-character spacer
+   *  cells are omitted. Reads do not subscribe to output. */
+  export function terminalRows(terminal: string, from: number, count: number): {
+    total: number;
+    rows: { cells: { text: string; wide: boolean }[]; wrapped: boolean }[];
+  } | null;
 
   /** Zero-based cells. Rows count from the oldest retained history through the active screen.
    *  Output preserves positions until history is pruned or the grid reflows. */
@@ -22529,12 +22662,21 @@ declare module "herdr" {
    *  terminal commands (including a shown replacement or peek). Live. */
   export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; agent: string | null; cwd: string | null } & TerminalSelectionState) | null;
 
-  /** The shown layout (layouts/<name>.json). Its name is shared("layout").
+  /** The layout as written with saved clicks. Option sets affect the window, not this tree.
+   *  Its name is shared("layout").
    *  Root `terminal_menu?: string` chooses a terminal right-click menu mod (default: "menu").
    *  Unknown names warn and fall back to "menu". This replaces the menu, not its items.
    *  Opens a pointer popup with mod.json overlay width/height (default 220×260).
-   *  Root `link_handlers?: string[]` selects terminal link mods in order. */
+   *  Root `link_handlers?: string[]` selects terminal link mods in order.
+   *  Root `options` declares options for Settings > Look in file order.
+   *  A tab block's `content.pane.corners` takes `{ radii: [number, number, number, number], outside: string }`.
+   *  The outside color must match the tab block's opaque solid background. */
   export function layout(): unknown;
+
+  /** The active layout's declared defaults with valid choices from settings.json
+   *  applied. Only declared keys of supported kinds are returned.
+   *  Live, without reloading the mod. */
+  export function layoutOptions(): Record<string, boolean | string>;
 
   /** The names of every layout in layouts/ (main first). */
   export function layouts(): string[];
@@ -22543,9 +22685,17 @@ declare module "herdr" {
    *  Mods' own `<mod>.<command>`s aren't listed. */
   export function commands(): { name: string; args: { name: string; required: boolean }[]; about: string }[];
 
-  /** The window, for layouts that draw their own title bar (`"titlebar": "none"`). `buttons`:
-   *  the system draws no window buttons, so draw them (`window.minimize`, `window.maximize`,
-   *  `window.close`); on macOS the traffic lights always stay. Live. */
+  /** Live state of the window. With `"titlebar": "none"`, layouts draw their own title bar.
+   *  When `buttons` is true, draw window controls using `window.minimize`, `window.maximize`
+   *  and `window.close`. On macOS the system traffic lights stay.
+   *
+   *  `visible` reports whether the platform is presenting the window. On macOS it is false
+   *  when minimized, hidden, fully covered, on another Space or on a sleeping display.
+   *  On Windows it is false when minimized or hidden. On X11 it is false when unmapped,
+   *  and may be false when fully covered, depending on the window manager. On Wayland it
+   *  stays true unless the compositor reports the xdg-shell `suspended` state (v6 or newer).
+   *  Check it from a timer to pause work when false and use `render` to restart when true.
+   *  Null when there is no window (during `herdr-app check`): read it as `window()?.visible`. */
   export function window(): {
     platform: "linux" | "macos" | "windows";
     titlebar: "system" | "none";
@@ -22553,7 +22703,8 @@ declare module "herdr" {
     maximized: boolean;
     fullscreen: boolean;
     active: boolean;
-  };
+    visible: boolean;
+  } | null;
 
   /** Sets the OS window's title, which window switchers, taskbars and time trackers read. The last
    *  call wins, whichever mod made it; null restores "Herdr". It doesn't outlive the app, so set it
@@ -22641,7 +22792,8 @@ declare module "herdr" {
    *  padding and opacity, terminal_line_height, terminal_cell_width and terminal_scroll_speed) with the
    *  person's zoom and sounds. terminal_line_height and terminal_cell_width: number, default 1, clamped
    *  to 0.8..2; terminal_scroll_speed: number, default 1, clamped to 0.1..5. Layout values override
-   *  settings.json. */
+   *  settings.json. On Windows, `wsl` is the active WSL distribution name when
+   *  Herdr is using WSL. The field is omitted otherwise. */
   export function settings(): Record<string, unknown>;
 
   /** Every key binding: { section, keys, action }. */
@@ -22675,6 +22827,7 @@ declare module "herdr" {
     /** px, or up to 1: a share of the window. */
     width?: number;
     height?: number;
+    /** Window-relative pixels, such as a TextView selection's `position`. */
     at?: "pointer" | { x: number; y: number };
   }
 
@@ -22700,7 +22853,15 @@ declare module "herdr" {
   export interface LinkClick {
     link:
       | { kind: "url"; raw: string; url: string }
-      | { kind: "file"; raw: string; path: string | null };
+      | {
+          kind: "file";
+          raw: string;
+          path: string | null;
+          /** 1-based line from a plain path suffix, if present and valid. */
+          line?: number;
+          /** 1-based column from a plain path suffix, if present and valid and the line is valid. */
+          column?: number;
+        };
     source: {
       terminal: string;
       machine: string | null;
@@ -22747,7 +22908,7 @@ declare module "herdr" {
    * Idle watches may be reclaimed to make room; reload when starting a watch.
    * Call cancel() on the returned promise when you stop showing the folder.
    * It resolves with [] and releases this call; other callers keep watching.
-   * Closing a mod copy cancels its pending calls. Files also refreshes on its 10-second timer.
+   * Closing a mod copy cancels its pending calls. Files and Changes also poll while focused.
    *   cx.spawn(async (cx) => { for (;;) { await watchFolder(dir); this.reload(); cx.notify(); } });
    * Watch what you show, not a whole home folder (node_modules is a lot of events).
    */

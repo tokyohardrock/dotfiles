@@ -4,6 +4,21 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 
+// Working indicator: two liquid drops slide together, melt into one, and split again.
+// 16x12 box; drops 6px, the middle blob swells to 8px as they meet. Native loops, no timer.
+const BLOB_MS = 1400;
+function liquid(color) {
+  const loop = (el, prop, from, to) => el.loop(prop, { from, to, period: BLOB_MS, easing: "ease-in-out" });
+  // Each drop sits centred in an 8px slot that slides in; the drop grows 4→7px as it nears the middle.
+  const drop = (from) => loop(div().absolute().top(0).left(from).w(8).h(12).flex().items_center().justify_center()
+    .child(loop(loop(div().size(4).rounded(4).bg(color), "width", 4, 7), "height", 4, 7)), "left", from, 4);
+  // The middle blob stays centred by flex, so only its size swings.
+  // Starts at 0px and transparent, so nothing shows in the gap while the drops are apart.
+  const mid = loop(loop(loop(div().rounded(4).bg(color).size(0), "width", 0, 8), "height", 0, 8), "opacity", 0, 1);
+  return div().relative().w(16).h(12).flex_none().flex().items_center().justify_center()
+    .child(drop(0)).child(drop(8)).child(mid);
+}
+
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -203,7 +218,7 @@ export default class Agents extends View {
   // compact: a ! for blocked where a header already says "Needs you".
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
-    if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
+    if (a.status === "working") return liquid(t.working);
     if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
     // Idle: a ring; done: a dot.
@@ -338,7 +353,7 @@ export default class Agents extends View {
         .min_w(0)
         .overflow_hidden()
         .px(8)
-        .h(30)
+        .h(26)
         .flex_none()
         .rounded(8)
         .items_center()

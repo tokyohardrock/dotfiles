@@ -16,7 +16,9 @@ const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", 
   mk: "make", mak: "make", make: "make",
   yml: "yaml", yaml: "yaml",
   // No Dockerfile grammar is built in; bash colors its instructions, strings, comments and RUN commands well.
-  dockerfile: "bash", containerfile: "bash" };
+  dockerfile: "bash", containerfile: "bash",
+  // No proto grammar is built in; go colors its strings, comments, numbers, scalar types (int32, string, bool...) and package/import/map.
+  proto: "go" };
 // Language from the extension, else a shell shebang (extensionless scripts).
 function language(path, text) {
   const name = path.split("/").pop(), ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
@@ -43,6 +45,36 @@ const FIND_BG = "#d8be8755", FIND_CUR = "#e8a75ccc";
 // Code preview palette, matching the screenshots pixel for pixel.
 const SYN = { fg: "#d2d4d9", rose: "#dc8c95", gold: "#d8be87", sage: "#a6bd91", lavender: "#b5a2ce",
   teal: "#8cbdc3", mint: "#b9d4cf", comment: "#6c6f77", punct: "#818793" };
+
+// Proto: no grammar is built in, so .proto files use Go's and we paint proto's own words over it
+// (same line/column math as the find boxes). Kinds: "k" keyword, "t" scalar type.
+const PROTO_WORDS = Object.assign(Object.create(null),
+  Object.fromEntries(["syntax", "edition", "package", "import", "option", "message", "enum", "service", "rpc", "returns",
+    "stream", "repeated", "optional", "required", "oneof", "map", "reserved", "extend", "extensions", "to", "max",
+    "weak", "public", "group"].map(w => [w, "k"])),
+  Object.fromEntries(["double", "float", "int32", "int64", "uint32", "uint64", "sint32", "sint64", "fixed32", "fixed64",
+    "sfixed32", "sfixed64", "bool", "string", "bytes"].map(w => [w, "t"])));
+// Every proto word outside comments and strings as [start, end, kind]; not a field name (`to = 3`) or a qualified part (`.to`).
+function protoTokens(text) {
+  const out = [], n = text.length;
+  for (let i = 0; i < n;) {
+    const c = text[i];
+    if (c === "/" && text[i + 1] === "/") { const e = text.indexOf("\n", i); i = e < 0 ? n : e; continue; }
+    if (c === "/" && text[i + 1] === "*") { const e = text.indexOf("*/", i + 2); i = e < 0 ? n : e + 2; continue; }
+    if (c === '"' || c === "'") { let j = i + 1; while (j < n && text[j] !== c && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1; i = j + 1; continue; }
+    if (/[A-Za-z_]/.test(c)) {
+      let j = i + 1; while (j < n && /\w/.test(text[j])) j++;
+      const kind = PROTO_WORDS[text.slice(i, j)];
+      if (kind && text[i - 1] !== ".") {
+        let k = j; while (k < n && (text[k] === " " || text[k] === "\t")) k++;
+        if (text[k] !== "=" && text[k] !== ".") out.push([i, j, kind]);
+      }
+      i = j; continue;
+    }
+    i++;
+  }
+  return out;
+}
 
 async function directory(path, on) {
   const windowsDirectory = async () => {
@@ -485,7 +517,7 @@ export default class Files extends View {
 
   show(path, cx) {
     this.stopScroll();
-    this.code?.release(); this.code = null; this.file = path; this.fileError = null; this.ftop = 0; this.fleft = 0; this.editorFocused = false;
+    this.code?.release(); this.code = null; this.protoTokens = []; this.file = path; this.fileError = null; this.ftop = 0; this.fleft = 0; this.editorFocused = false;
     if (this.findOpen) { this.findOpen = false; this.matches = []; this.match = -1; this.findInput.blur(); }
     if (!path || !cx) return;
     const context = this.context, root = this.root, on = this.on;
@@ -529,6 +561,7 @@ export default class Files extends View {
           for (const ch of line) c = ch === "\t" ? c + 4 - (c % 4) : c + 1;
           return Math.max(w, c);
         }, 0);
+        this.protoTokens = lang === "go" && /\.proto$/i.test(path) ? protoTokens(this.code.value()) : [];
         this.code.on("focus", () => { this.editorFocused = true; });
         this.code.on("blur", () => { this.editorFocused = false; this.stopScroll(); });
       } catch { if (this.file === path && this.current(context)) this.fileError = "Cannot preview this file (binary, too large, or unreadable)"; }
@@ -564,6 +597,25 @@ export default class Files extends View {
     const out = [];
     for (let i = lo; i < this.matches.length && this.matches[i][0] <= to && out.length < 400; i++)
       for (const b of this.boxes(this.matches[i])) out.push({ ...b, current: i === this.match });
+    return out;
+  }
+
+  // Proto words inside the shown lines, as boxes in editor px; none inside the selection (so it stays visible).
+  visibleProto() {
+    const toks = this.protoTokens;
+    if (!toks?.length) return [];
+    const lh = this.lineH(), firstLine = Math.floor((this.ftop - EDIT_PAD_Y) / lh) - 1, lastLine = firstLine + Math.ceil(this.fviewH / lh) + 3;
+    const from = this.lineStarts[Math.max(0, firstLine)] ?? 0, to = this.lineStarts[Math.min(this.lineStarts.length - 1, Math.max(0, lastLine))] ?? Infinity;
+    const sel = this.code.selected_range();
+    let lo = 0, hi = toks.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (toks[mid][1] < from) lo = mid + 1; else hi = mid; }
+    const text = this.code.value(), out = [];
+    for (let i = lo; i < toks.length && toks[i][0] <= to && out.length < 600; i++) {
+      const [s, e, kind] = toks[i];
+      if (sel.start !== sel.end && s < sel.end && e > sel.start) continue;
+      const [b] = this.boxes([s, e]);
+      out.push({ ...b, word: text.slice(s, e), kind });
+    }
     return out;
   }
 
@@ -645,6 +697,10 @@ export default class Files extends View {
               })
               .child(div().absolute().top(-this.ftop).left(-this.fleft).w(editorW).h(editorH)
                 .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).size_full()))
+              // Proto words, painted over the Go-colored text on the editor's own background.
+              .children(this.visibleProto().map(({ top, left, w, h, word, kind }) =>
+                div().absolute().top(top - this.ftop).left(left - this.fleft).w(w).h(h).flex().items_center().bg(t.background)
+                  .font_family(font.font_family).text_size(font.font_size).text_color(kind === "t" ? SYN.teal : SYN.rose).child(word)))
               // Find: every match on screen, the current one stronger. Drawn over the text, see-through.
               .children(this.findOpen ? this.visibleBoxes().map(({ top, left, w, h, current }) =>
                 div().absolute().top(top - this.ftop).left(left - this.fleft).w(w).h(h).rounded(2)
