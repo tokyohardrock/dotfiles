@@ -2,6 +2,12 @@
 
 **I'm writing this primarily for myself to keep track of all the main points on installing and using my configs.**
 
+## Gallery
+
+[Herdr](media/1.png)
+[Herdr](media/2.png)
+[Zed](media/3.png)
+
 ## Starship Prompt
 
 - Just copy starship.toml to ```~/.config``` directory after installation.
