@@ -4,9 +4,9 @@
 
 ## Gallery
 
-[Herdr](media/1.png)
-[Herdr](media/2.png)
-[Zed](media/3.png)
+![Herdr](https://github.com/tokyohardrock/dotfiles/blob/main/media/1.png)
+![Herdr](https://github.com/tokyohardrock/dotfiles/blob/main/media/2.png)
+![Zed](https://github.com/tokyohardrock/dotfiles/blob/main/media/3.png)
 
 ## Starship Prompt
 
