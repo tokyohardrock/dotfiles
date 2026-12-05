@@ -1,0 +1,9 @@
+appindicatorsupport@rgcjonas.gmail.com
+accent-directories@taiwbi.com
+primary_input_on_lockscreen@sagidayan.com
+clipboard-indicator@tudmotu.com
+tilingshell@ferrarodomenico.com
+just-perfection-desktop@just-perfection
+panel-corners@aunetx
+status-area-horizontal-spacing@mathematical.coffee.gmail.com
+smart-auto-move@khimaros.com
