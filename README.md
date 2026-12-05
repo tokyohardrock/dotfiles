@@ -15,6 +15,21 @@
 
 - Copy the entire contents of the ```herdr-app``` directory to ```~/.config/herdr-app/```
 
+## GNOME Extensions
+
+First install pipx:
+```
+sudo apt install pipx
+```
+Then make install script runnable:
+```
+chmod +x install.sh
+```
+Then install:
+```
+./install.sh
+```
+
 ---
 
 **Custom Herdr features**
