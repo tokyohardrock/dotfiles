@@ -1,12 +1,12 @@
-# Quick Guide
-
-**I'm writing this primarily for myself to keep track of all the main points on installing and using my configs.**
-
-## Gallery
+# Gallery
 
 ![Herdr](https://github.com/tokyohardrock/dotfiles/blob/main/media/1.png)
 ![Herdr](https://github.com/tokyohardrock/dotfiles/blob/main/media/2.png)
 ![Zed](https://github.com/tokyohardrock/dotfiles/blob/main/media/3.png)
+
+# Quick Guide
+
+**I'm writing this primarily for myself to keep track of all the main points on installing and using my configs.**
 
 ## Starship Prompt
 
