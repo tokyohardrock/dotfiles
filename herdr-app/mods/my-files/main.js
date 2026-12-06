@@ -42,6 +42,23 @@ const TEXT_X = 5;
 // Find in the preview: at most this many matches are kept and highlighted.
 const MAX_MATCHES = 10000;
 const FIND_BG = "#d8be8755", FIND_CUR = "#e8a75ccc";
+// Find a file by name (ctrl-shift-f in the tree): every file under the folder, listed once per search.
+// git ls-files in a repo (tracked + untracked, not ignored), else find (skips .git, node_modules).
+const SEARCH_FILES = 100000, SEARCH_SHOWN = 500;
+const SEARCH_SCRIPT = 'if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -z --cached --others --exclude-standard --deduplicate 2>/dev/null; else find . \\( -name .git -o -name node_modules \\) -prune -o -type f -print0 2>/dev/null; fi | head -z -n ' + SEARCH_FILES;
+// How well a path fits the query (lower is better), and where to highlight in its name; null: no match.
+// Name equal < name starts with < name contains < path contains < letters in order (fuzzy).
+function fileMatch(path, q) {
+  const lp = path.toLowerCase(), slash = lp.lastIndexOf("/"), name = lp.slice(slash + 1);
+  if (name === q) return { score: 0, at: [0, q.length] };
+  if (name.startsWith(q)) return { score: 1, at: [0, q.length] };
+  let i = name.indexOf(q);
+  if (i >= 0) return { score: 2, at: [i, i + q.length] };
+  if (lp.includes(q)) return { score: 3, at: null };
+  for (let k = 0, j = 0; k < q.length; k++, j++) { j = lp.indexOf(q[k], j); if (j < 0) return null; }
+  return { score: 4, at: null };
+}
+
 // Code preview palette, matching the screenshots pixel for pixel.
 const SYN = { fg: "#d2d4d9", rose: "#dc8c95", gold: "#d8be87", sage: "#a6bd91", lavender: "#b5a2ce",
   teal: "#8cbdc3", mint: "#b9d4cf", comment: "#6c6f77", punct: "#818793" };
@@ -122,12 +139,19 @@ export default class Files extends View {
     this.findInput.on("submit", (_e, cx) => { if (this.enterSeen) { this.enterSeen = false; return; } this.step(1, cx); });
     this.findInput.on("focus", () => { this.findFocused = true; });
     this.findInput.on("blur", () => { this.findFocused = false; });
+    // Find a file by name: replaces the tree while open; a result opens the file.
+    this.searchInput = InputState.new({ placeholder: "Find file by name" });
+    this.search = null; this.searchFocused = false; this.searchSeq = 0; this.stop = 0; this.sviewH = 0;
+    this.searchInput.on("change", (_e, cx) => { this.filterSearch(); cx.notify(); });
+    this.searchInput.on("focus", () => { this.searchFocused = true; });
+    this.searchInput.on("blur", () => { this.searchFocused = false; });
     cx.spawn(async cx => {
       for (;;) {
         const c = await nextCommand();
         if (c === "focus") this.takeFocus(cx);
         else if (c === "copy-path") this.copyPath(cx);
         else if (c === "copy-menu") this.openCopyMenu(cx);
+        else if (c === "search") { if (this.file) this.show(null); this.openSearch(cx); }
       }
     });
     this.refresh(cx);
@@ -194,7 +218,8 @@ export default class Files extends View {
   // false at the start or end.
   scrollRows(by, cx, axis = "y") {
     const moved = axis === "x" ? Boolean(this.file && this.code) && this.setFileLeft(this.fleft + by * this.lineH())
-      : this.file ? Boolean(this.code) && this.setFileTop(this.ftop + by * this.lineH()) : this.setTop(this.top + by * ROW);
+      : this.file ? Boolean(this.code) && this.setFileTop(this.ftop + by * this.lineH())
+      : this.search ? this.setSearchTop(this.stop + by * ROW) : this.setTop(this.top + by * ROW);
     if (moved) cx.notify();
     return moved;
   }
@@ -206,7 +231,7 @@ export default class Files extends View {
     this.scrollRows(by, cx, axis);
     const started = Date.now(), file = this.file;
     this.repeat = cx.timer.every(33, cx => {
-      if (!(this.handle.is_focused() || this.editorFocused) || this.file !== file) return this.stopScroll();
+      if (!(this.handle.is_focused() || this.editorFocused || this.searchFocused) || this.file !== file) return this.stopScroll();
       if (Date.now() - started < 250) return;
       if (!this.scrollRows(by, cx, axis)) this.stopScroll();
     });
@@ -288,6 +313,23 @@ export default class Files extends View {
   onKey(e, cx) {
     const m = e.modifiers, plain = !m.control && !m.alt && !m.platform && !m.shift;
     const findKey = (m.control && m.shift || m.platform && !m.shift) && !m.alt && e.key.toLowerCase() === "f"; // ctrl-shift-f (Cmd-F on macOS), as in terminals
+    // The search field has the keyboard: arrows pick a result, Enter opens it, Escape closes the search.
+    if (this.search && this.searchFocused && !this.file) {
+      const n = this.search.rows.length, i = this.search.index;
+      // ctrl-up/down scroll the results one row, without moving the selection (held: our own repeat).
+      if (m.control && !m.shift && !m.alt && !m.platform && (e.key === "up" || e.key === "down")) {
+        if (!e.is_held || !this.repeat) this.startScroll(e.key === "up" ? -1 : 1, cx);
+      }
+      else if (e.key === "down" && !m.control) this.searchSelect(i + 1, cx);
+      else if (e.key === "up" && !m.control) this.searchSelect(i - 1, cx);
+      else if (e.key === "pagedown") this.searchSelect(i + 15, cx);
+      else if (e.key === "pageup") this.searchSelect(i - 15, cx);
+      else if (e.key === "enter" && n) this.openResult(Math.max(0, i), cx);
+      else if (e.key === "escape") this.closeSearch(cx);
+      else if (findKey) this.searchInput.set_selected_range({ start: 0, end: this.searchInput.value().length });
+      else return;
+      cx.stop_propagation(); return;
+    }
     // The find field has the keyboard: Enter / Shift-Enter move, Escape closes, the rest types.
     if (this.findOpen && this.findFocused) {
       if (e.key === "enter" && !m.control && !m.alt) { this.enterSeen = true; this.step(m.shift ? -1 : 1, cx); }
@@ -299,6 +341,7 @@ export default class Files extends View {
     // The panel itself, or the preview's text after a click in it (not the path field).
     if (!this.handle.is_focused() && !this.editorFocused) return;
     if (findKey && this.file && this.code && !this.copyMenu) { this.openFind(cx); cx.stop_propagation(); return; }
+    if (findKey && !this.file && !this.copyMenu) { this.openSearch(cx); cx.stop_propagation(); return; }
     if (this.copyMenu) return this.onMenuKey(e, cx);
     if (m.control && m.shift && !m.alt && e.key.toLowerCase() === "c") { this.openCopyMenu(cx); cx.stop_propagation(); return; }
     // ctrl-up/down scroll the tree one row, or the preview one line, without moving the selection.
@@ -309,11 +352,11 @@ export default class Files extends View {
     // Escape in the preview's text (cursor in it): give the keyboard back to the tree.
     if (plain && e.key === "escape" && this.editorFocused && !this.handle.is_focused()) {
       this.code?.blur(); this.editorFocused = false; this.stopScroll();
-      this.show(null); this.handle.focus(); cx.notify(); cx.stop_propagation(); return;
+      this.back(cx); cx.stop_propagation(); return;
     }
     if (!plain || !this.handle.is_focused()) return;
     if (this.file) {
-      if (e.key === "escape" || e.key === "backspace") { this.show(null); cx.notify(); cx.stop_propagation(); }
+      if (e.key === "escape" || e.key === "backspace") { this.back(cx); cx.stop_propagation(); }
       return;
     }
     const index = this.visible.findIndex(r => r.path === this.selected), row = this.visible[index];
@@ -433,6 +476,140 @@ export default class Files extends View {
       .child(btn("files-find-close", "×", 0).child("×"));
   }
 
+  // Leave the preview: back to the search results if a search is open, else the tree.
+  back(cx) {
+    this.show(null);
+    if (this.search) this.searchInput.focus(); else this.handle.focus();
+    cx.notify();
+  }
+
+  // ctrl-shift-f in the tree: find a file by name, the old query selected. Lists the folder's files once.
+  openSearch(cx) {
+    if (!this.root) return;
+    if (!this.search) {
+      this.search = { rows: [], index: -1, count: 0, all: null, busy: true, error: null };
+      this.stop = 0;
+      this.loadFileList(cx);
+    }
+    this.searchInput.focus();
+    this.searchInput.set_selected_range({ start: 0, end: this.searchInput.value().length });
+    cx.notify();
+  }
+
+  closeSearch(cx) {
+    this.searchSeq++;
+    this.search = null; this.searchInput.blur(); this.handle.focus();
+    cx?.notify();
+  }
+
+  loadFileList(cx) {
+    const context = this.context, root = this.root, on = this.on, seq = ++this.searchSeq;
+    cx.spawn(async cx => {
+      let r = null, error = null;
+      try { r = await exec("sh", ["-c", SEARCH_SCRIPT], { cwd: root, on, timeout: 30000 }); }
+      catch (e) { error = String(e); }
+      if (seq !== this.searchSeq || !this.search || !this.current(context)) return;
+      const all = (r?.stdout ?? "").split("\0").filter(Boolean).map(p => p.replace(/^\.\//, ""));
+      this.search.all = all; this.search.busy = false;
+      this.search.error = all.length ? null : error || (r && r.code !== 0 && r.stderr ? r.stderr.trim() : null);
+      this.filterSearch();
+      cx.notify();
+    });
+  }
+
+  // The files matching the query, best first (then shorter paths, then alphabetical).
+  filterSearch() {
+    const sr = this.search;
+    if (!sr) return;
+    const q = this.searchInput.value().trim().toLowerCase();
+    sr.query = q;
+    if (!q || !sr.all) { sr.rows = []; sr.count = 0; sr.index = -1; return; }
+    const hits = [];
+    for (const path of sr.all) { const m = fileMatch(path, q); if (m) hits.push({ kind: "file", path, ...m }); }
+    hits.sort((a, b) => a.score - b.score || a.path.length - b.path.length || a.path.localeCompare(b.path));
+    sr.count = hits.length; sr.rows = hits.slice(0, SEARCH_SHOWN); sr.index = sr.rows.length ? 0 : -1;
+    this.stop = 0;
+  }
+
+  searchSelect(index, cx) {
+    const n = this.search.rows.length;
+    if (!n) return;
+    index = Math.max(0, Math.min(n - 1, index));
+    this.search.index = index;
+    const rowTop = PAD + index * ROW;
+    if (rowTop < this.stop) this.setSearchTop(index === 0 ? 0 : rowTop);
+    else if (rowTop + ROW > this.stop + this.sviewH) this.setSearchTop(rowTop + ROW - this.sviewH + (index === n - 1 ? PAD : 0));
+    cx.notify();
+  }
+
+  searchMaxTop() { return Math.max(0, (this.search?.rows.length ?? 0) * ROW + 2 * PAD - this.sviewH); }
+  setSearchTop(top) {
+    const next = Math.max(0, Math.min(this.searchMaxTop(), top));
+    if (next === this.stop) return false;
+    this.stop = next;
+    return true;
+  }
+
+  // Open a result: the file's preview (Escape comes back to the results).
+  openResult(index, cx) {
+    const row = this.search.rows[index];
+    if (!row) return;
+    this.search.index = index;
+    this.selected = row.path;
+    this.searchInput.blur(); this.handle.focus();
+    this.show(row.path, cx);
+  }
+
+  searchView(t, zoom) {
+    const sr = this.search, q = sr.query;
+    const total = sr.all ? `${sr.all.length}${sr.all.length >= SEARCH_FILES ? "+" : ""} files` : "";
+    const status = sr.busy ? "Listing files…" : sr.error ? sr.error : !q ? total : sr.count
+      ? `${sr.count} match${sr.count === 1 ? "" : "es"}${sr.count > SEARCH_SHOWN ? `, first ${SEARCH_SHOWN} shown` : ""}` : "No matching files";
+    const content = sr.rows.length * ROW + 2 * PAD;
+    if (this.sviewH > 0) this.stop = Math.max(0, Math.min(this.searchMaxTop(), this.stop));
+    const thumbH = this.sviewH > 0 && content > this.sviewH ? Math.max(24, this.sviewH * this.sviewH / content) : 0;
+    const thumbY = thumbH ? (this.stop / this.searchMaxTop()) * (this.sviewH - thumbH) : 0;
+    // Only the rows on screen are drawn (a search can return thousands).
+    const first = Math.max(0, Math.floor((this.stop - PAD) / ROW) - 1), last = Math.min(sr.rows.length, first + Math.ceil(this.sviewH / ROW) + 3);
+    const rows = sr.rows.slice(first, last).map((row, k) => {
+      const i = first + k, selected = i === sr.index;
+      const el = h_flex().id(`files-sr-${i}`).absolute().left(PAD).right(PAD).top(PAD + i * ROW - this.stop).h(ROW).gap(7).items_center().rounded(7).cursor_pointer()
+        .when(selected, el => el.bg(t.selected)).hover(s => s.bg(selected ? t.selected : t.hover))
+        .on_click((_e, cx) => this.openResult(i, cx));
+      const slash = row.path.lastIndexOf("/"), name = row.path.slice(slash + 1), [a, b] = row.at ?? [0, 0];
+      return el.pl(8).pr(8)
+        .child(svg("mods/my-files/file.svg").size(14).flex_none().text_color(t.muted))
+        .child(h_flex().flex_none().max_w(260).overflow_hidden().whitespace_nowrap()
+          .when(a > 0, el => el.child(div().flex_none().child(name.slice(0, a))))
+          .when(b > a, el => el.child(div().flex_none().rounded(2).bg(FIND_BG).child(name.slice(a, b))))
+          .child(div().flex_1().min_w(0).truncate().child(name.slice(b))))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(slash > 0 ? row.path.slice(0, slash) : ""));
+    });
+    return v_flex().flex_1().min_h(0)
+      .child(v_flex().flex_none().px(10).pt(8).pb(6).gap(4)
+        .child(h_flex().id("files-search").h(30).px(10).gap(6).items_center().rounded(7).bg(t.surface).border_1().border_color(this.searchFocused ? t.accent : t.border)
+          .on_mouse_down("left", (_e, cx) => { this.searchInput.focus(); cx.stop_propagation(); cx.notify(); })
+          .child(div().flex_1().min_w(0).child(Input.new(this.searchInput).w_full().text_size(13)))
+          .child(div().id("files-search-close").w(20).h(20).flex().flex_none().items_center().justify_center().rounded(5).cursor_pointer()
+            .text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+            .on_click((_e, cx) => this.closeSearch(cx)).child("×")))
+        .child(div().h(16).px(2).text_size(11).truncate().text_color(sr.error || (q && !sr.busy && !sr.count) ? t.ansi1 : t.dim).child(status)))
+      .child(div().id("files-results").relative().flex_1().min_h(0).overflow_hidden().border_t(1).border_color(t.border)
+        .on_size_change((size, cx) => { this.sviewH = size.height / (settings().zoom || 1); cx.notify(); })
+        .on_scroll_wheel((e, cx) => { if (this.setSearchTop(this.stop - e.delta.y / zoom)) cx.notify(); })
+        .on_window_mouse_move((e, cx) => {
+          if (!this.sdrag) return;
+          if (e.pressed_button !== "left") { this.sdrag = null; cx.notify(); return; }
+          const travel = this.sviewH - thumbH;
+          if (travel > 0 && this.setSearchTop(this.sdrag.top + (e.position.y - this.sdrag.y) / zoom * this.searchMaxTop() / travel)) cx.notify();
+        })
+        .on_window_mouse_up("left", (_e, cx) => { if (this.sdrag) { this.sdrag = null; cx.notify(); } })
+        .children(rows)
+        .when(thumbH > 0, el => el.child(div().id("files-sthumb").absolute().right(2).top(thumbY).w(6).h(thumbH).rounded(3)
+          .bg(this.sdrag ? t.muted : t.border).hover(s => s.bg(t.muted))
+          .on_mouse_down("left", (e, cx) => { this.sdrag = { y: e.position.y, top: this.stop }; cx.stop_propagation(); cx.notify(); }))));
+  }
+
   watch(root, cx) {
     if (this.on || this.watched === root) return;
     this.watched = root;
@@ -462,7 +639,8 @@ export default class Files extends View {
       if (this.context) this.saved.set(this.context.key, { folders: this.folders, file: this.file, selected: this.selected, top: this.top });
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
-      this.pending = new Set(); this.marks = {}; this.show(null); this.watched = null; this.error = null; this.limited = false;
+      this.pending = new Set(); this.marks = {}; this.show(null);
+      if (this.search) { this.searchSeq++; this.search = null; this.searchInput.blur(); } this.watched = null; this.error = null; this.limited = false;
       this.selected = saved?.selected ?? null; this.top = saved?.top ?? 0;
       this.loading = false;
       if (saved?.file) this.show(saved.file, cx);
@@ -629,7 +807,7 @@ export default class Files extends View {
     const t = theme();
     const font = this.code ? settings() : null;
     this.visible = [];
-    const rows = this.file ? [] : this.rows("", 0, [], t);
+    const rows = this.file || this.search ? [] : this.rows("", 0, [], t);
     // Folders closed or the panel grew: keep the offset in range (not before it's measured or loaded).
     if (this.viewH > 0 && rows.length && !this.loading) this.top = Math.max(0, Math.min(this.maxTop(), this.top));
     const zoom = settings().zoom || 1, content = rows.length * ROW + 2 * PAD;
@@ -651,14 +829,15 @@ export default class Files extends View {
       .track_focus(this.handle).focus(s => s.border_color(t.accent)).on_key_down((e, cx) => this.onKey(e, cx))
       .on_key_up(e => this.onKeyUp(e)).on_modifiers_changed(e => { if (!e.modifiers.control) this.stopScroll(); })
       .child(h_flex().h(30).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-        .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); this.handle.focus(); cx.notify(); }).child("←")))
+        .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => this.back(cx)).child("←")))
         .child(div().font_semibold().child("files"))
         .child(this.file
           // The file's path as selectable text (a read-only field; 7.2px a character in the 12px monospace UI font).
           ? h_flex().flex_1().min_w(0).justify_end().child(Input.new(this.pathInput).w(this.file.length * 7.2 + 8).max_w_full().text_size(12).text_color(t.dim))
           : div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(this.root?.split(/[\\/]/).pop() ?? "")))
-      .when(!this.file && (Boolean(this.error) || !this.entries.get("")?.length), el => el.child(div().flex_none().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
-      .when(!this.file, el => el.child(div().id("files-tree").relative().flex_1().min_h(0).overflow_hidden()
+      .when(!this.file && Boolean(this.search), el => el.child(this.searchView(t, zoom)))
+      .when(!this.file && !this.search && (Boolean(this.error) || !this.entries.get("")?.length), el => el.child(div().flex_none().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
+      .when(!this.file && !this.search, el => el.child(div().id("files-tree").relative().flex_1().min_h(0).overflow_hidden()
         .on_size_change((size, cx) => { this.viewH = size.height / (settings().zoom || 1); cx.notify(); })
         .on_mouse_down("left", (_e, cx) => { this.handle.focus(); cx.notify(); })
         .on_scroll_wheel((e, cx) => { if (this.setTop(this.top - e.delta.y / zoom)) cx.notify(); })
@@ -673,7 +852,7 @@ export default class Files extends View {
         .when(thumbH > 0, el => el.child(div().id("files-thumb").absolute().right(2).top(thumbY).w(6).h(thumbH).rounded(3)
           .bg(this.drag ? t.muted : t.border).hover(s => s.bg(t.muted))
           .on_mouse_down("left", (e, cx) => { this.drag = { y: e.position.y, top: this.top }; this.handle.focus(); cx.stop_propagation(); cx.notify(); })))))
-      .when(!this.file && this.limited, el => el.child(div().flex_none().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))
+      .when(!this.file && !this.search && this.limited, el => el.child(div().flex_none().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))
       .when(Boolean(this.file), el => el.child(this.code
         ? h_flex().id("files-editor").flex_1().min_h(0).items_start().overflow_hidden()
             .on_window_mouse_move((e, cx) => {
@@ -693,7 +872,8 @@ export default class Files extends View {
             .child(div().id("files-text").relative().flex_1().min_w(0).h_full().overflow_hidden()
               .on_size_change((size, cx) => {
                 const z = settings().zoom || 1;
-                this.fviewW = size.width / z; this.fviewH = size.height / z; cx.notify();
+                this.fviewW = size.width / z; this.fviewH = size.height / z;
+                cx.notify();
               })
               .child(div().absolute().top(-this.ftop).left(-this.fleft).w(editorW).h(editorH)
                 .child(Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).size_full()))

@@ -68,3 +68,11 @@
   themselves: only the id in shared `"my-tab-foot.id"` stays. Tab x comes from measured tab widths (`on_size_change`, gap 2).
   Constants BAR/AREA_X/AREA_RADIUS/AREA_DEPTH/EAR in my-tabs must follow Hocus (tabs 32px, gutter 8, radius 18,
   border 1 + padding 8). Not handled: tab strip scrolled sideways (too many tabs).
+- Find a file by name in `my-files`: ctrl-shift-f (Cmd-F on macOS) while the tree has the keyboard (or the `my-files.search`
+  command) swaps the tree for a search box + matching files. On open it lists the folder's files once (`sh -c`:
+  `git ls-files --cached --others --exclude-standard` in a repo, else `find` skipping .git and node_modules; max 100000).
+  Filtering is in JS as you type, case-insensitive (`fileMatch`): name equal < name starts with < name contains < path contains
+  < letters in order (fuzzy); ties: shorter path, then alphabetical; first 500 shown. Rows 28px like the tree, own scroll
+  offset `stop`, only visible rows drawn. Keys in the box: up/down/pgup/pgdn pick, ctrl-up/down scroll one row
+  (same repeat as the tree), Enter opens, Escape closes. Escape / Backspace / ← in the opened file go back to the results, not the tree. Changing folder closes the search
+  (the file list isn't refreshed while it stays open; reopen to re-list).
