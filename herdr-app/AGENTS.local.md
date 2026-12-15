@@ -1,42 +1,7 @@
 # Local setup notes
 
-- Layout `Hocus` uses `my-files` (clone of `files`) in the right panel.
-  `my-files` is focusable (`"focusable": true`): pane.go / click / opening the
-  panel from `my-tabs` (Files button or ctrl-shift-e, via shared
-  `"my-files.focus"`) gives it the keyboard. Keys while focused: up/down,
-  home/end, pgup/pgdn, enter/space (expand folder or open file), right/left
-  (expand/collapse, left jumps to parent), ctrl-up/down (scroll 1 row; held: own repeat after 250ms, ~30 rows/s, to start/end), escape/backspace (back from the
-  preview; escape also works with the cursor in the preview text and returns
-  the keyboard to the tree), ctrl-shift-c (a small in-panel menu by the selected row: Copy name / Copy path; up/down + enter, N or P, escape or a click outside closes; works from the preview too, acting on the shown file). The `my-files.copy-path` command still copies the path directly.
-- `my-files` scrolls its tree itself (own `top` offset, wheel handler and a
-  drag thumb) instead of a native scroll area, so ctrl-up/down move exactly
-  one 28px row. Rows must stay 28px high (ROW/PAD constants) for that math.
-- The file preview does the same: the Editor is drawn at full height
-  ((lines+1) × line pitch + 16) inside a clipped div moved by `ftop`, soft
-  wrap off. Line pitch = round(font_size × zoom × 1.6) / zoom (measured:
-  27 screen px at 13px × 1.3). If the font or editor changes, re-measure.
-  ctrl-up/down there scroll one line (also after clicking into the text).
-  A transparent `files-wheel` layer over the editor eats vertical wheel events
-  (stop_propagation) so the editor's own scroll-past-end never kicks in.
-- Horizontal scrolling in the preview works the same way: the Editor is drawn
-  (widest line + 2) columns wide and moved by `fleft`; column width =
-  font_size × 0.6 (measured, JetBrains Mono). The editor's own line numbers
-  and folding are off; `my-files` draws a fixed line-number gutter itself.
-  Shift+wheel or a sideways wheel scroll horizontally (no ctrl-left/right keys); a bottom thumb drags.
-- Find in the `my-files` preview: ctrl-shift-f (Cmd-F on macOS), like the terminal's
-  find bar. A bar just under the header at the right (top 38, like the terminal one); typing searches live (case-insensitive,
-  from the top of what's shown), Enter / Shift-Enter next / previous (wraps), Escape
-  closes and gives the keyboard back to the panel; reopening selects the old query.
-  The editor has no highlight API, so `my-files` draws the match boxes itself over the
-  text with the same line pitch / column width math (TEXT_X = 5 left, EDIT_PAD_Y = 0: line 1 starts at
-  the editor's top, measured); tabs count as 4 columns, wide (CJK) characters aren't
-  handled. The current match is also selected in the editor (copyable).
-- `.proto` files in the `my-files` preview use the `go` grammar (no proto grammar is built into the editor;
-  tested proto/protobuf: plain text). On top of it `my-files` paints proto words itself (`protoTokens`,
-  `visibleProto`): keywords (syntax, option, message, service, rpc, returns, repeated, optional, ...) in the
-  keyword color, scalar types (double, bytes, sint32, ...) in the type color, as text boxes on `t.background`
-  placed with the find boxes' line pitch / column math. Skips comments, strings, field names (`to = 3`),
-  qualified parts (`.to`) and words inside the editor selection (so the selection stays visible).
+- 2026-12-15: the person had the Files panel (file explorer) removed from `Hocus` and the `my-files` mod
+  deleted: `panel-body` holds only `changes`, `my-tabs` has no Files button, no `ctrl-shift-e` key. Don't add it back unasked.
 - `my-spaces` space marks: plain 10px squares (rounded 3), color only, no first letter, in a pale palette (MARK: teal #8cbdc3, gold #d8be87, blue #93acd8, violet #b4a7d6, green #9fc392, pink #d49cb4).
 - `my-spaces` rows: space and worktree rows are 26px high (`rowHeight`), same as machine headers; machine header highlight is rounded 8 like space rows.
 - `my-agents` agent rows are 26px high (was 30), matching helper rows and the `my-spaces` rows.
@@ -68,11 +33,3 @@
   themselves: only the id in shared `"my-tab-foot.id"` stays. Tab x comes from measured tab widths (`on_size_change`, gap 2).
   Constants BAR/AREA_X/AREA_RADIUS/AREA_DEPTH/EAR in my-tabs must follow Hocus (tabs 32px, gutter 8, radius 18,
   border 1 + padding 8). Not handled: tab strip scrolled sideways (too many tabs).
-- Find a file by name in `my-files`: ctrl-shift-f (Cmd-F on macOS) while the tree has the keyboard (or the `my-files.search`
-  command) swaps the tree for a search box + matching files. On open it lists the folder's files once (`sh -c`:
-  `git ls-files --cached --others --exclude-standard` in a repo, else `find` skipping .git and node_modules; max 100000).
-  Filtering is in JS as you type, case-insensitive (`fileMatch`): name equal < name starts with < name contains < path contains
-  < letters in order (fuzzy); ties: shorter path, then alphabetical; first 500 shown. Rows 28px like the tree, own scroll
-  offset `stop`, only visible rows drawn. Keys in the box: up/down/pgup/pgdn pick, ctrl-up/down scroll one row
-  (same repeat as the tree), Enter opens, Escape closes. Escape / Backspace / ← in the opened file go back to the results, not the tree. Changing folder closes the search
-  (the file list isn't refreshed while it stays open; reopen to re-list).
