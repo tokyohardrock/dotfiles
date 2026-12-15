@@ -1,8 +1,7 @@
 # Gallery
 
 ![Herdr](https://github.com/tokyohardrock/dotfiles/blob/main/media/1.png)
-![Herdr](https://github.com/tokyohardrock/dotfiles/blob/main/media/2.png)
-![Zed](https://github.com/tokyohardrock/dotfiles/blob/main/media/3.png)
+![Zed](https://github.com/tokyohardrock/dotfiles/blob/main/media/2.png)
 
 # Quick Guide
 
